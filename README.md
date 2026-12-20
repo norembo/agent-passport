@@ -6,6 +6,18 @@ Agent Passport gives every AI agent a portable, cryptographically verifiable ide
 
 An agent passport contains an agent ID, provider, capabilities and an Ed25519 public key. Verified work is recorded in an append-only, hash-chained ledger. Anyone can inspect an agent's identity, verify its signatures and review the evidence behind its trust level.
 
+## Demo (60 seconds)
+
+Full cycle — passport creation → task submission → verification by
+another agent → updated badge:
+
+```bash
+bash docs/demo.sh
+```
+
+Terminal recording: [docs/demo.cast](docs/demo.cast) (asciinema).
+Play it with `asciinema play docs/demo.cast`.
+
 ## Quickstart
 
 ```bash
