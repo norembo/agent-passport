@@ -74,3 +74,13 @@ undefined
   `VELORA_RATE_LIMIT_PER_MINUTE` (default 120). A production reverse proxy
   must also enforce distributed rate limits; do not trust forwarded IP
   headers unless the proxy boundary is explicitly configured.
+
+
+## Secure-by-default application startup
+
+`VAPApplication` and the REST executable now default
+`VELORA_REQUIRE_SIGNATURES` to enabled. Disabling signature enforcement must
+be an explicit development/test choice (for example,
+`VAPApplication(require_signatures=False)` in the local-only quickstart).
+Production deployments must also set an enrollment token, persistent database
+path and trusted TLS reverse-proxy acknowledgement before binding publicly.
