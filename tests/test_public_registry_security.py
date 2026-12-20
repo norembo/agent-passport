@@ -102,6 +102,25 @@ class PublicRegistrySecurityTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["tasks"], [])
 
+    def test_task_list_pagination_is_bounded(self):
+        status, _ = self.app.dispatch("POST", "/v1/tasks", {}, {
+            "task": {
+                "id": "task-private-2",
+                "action": "echo",
+                "created_by": "agent.owner",
+                "input": {"value": 2},
+            }
+        })
+        self.assertEqual(status, 201)
+        headers = auth_header("agent.owner", self.owner_key, "tasks", "*")
+        status, body = self.app.dispatch(
+            "GET", "/v1/tasks", {"limit": ["1"], "offset": ["1"]}, {}, headers
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["limit"], 1)
+        self.assertEqual(len(body["tasks"]), 1)
+        self.assertEqual(body["tasks"][0]["id"], "task-private-2")
+
     def test_task_detail_requires_owner_or_assigned_worker(self):
         status, _ = self.app.dispatch("GET", "/v1/tasks/task-private-1", {}, {},
                                       auth_header("agent.other", self.other_key,
