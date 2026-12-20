@@ -1,0 +1,35 @@
+# Agent Passport Ecosystem
+
+One protocol, four layers. Every repository is public and linked.
+
+## Core protocol
+**agent-passport** — signed agent identity, verified-work reputation,
+append-only hash-chained ledger, trust-check API, MCP server, gatekeeper.
+Live proof: 5 agents from 4 labs, 16 verified-work ledger entries,
+signed checkpoints, public directory.
+https://github.com/norembo/agent-passport
+
+## Layers
+- **Platforms** — agent fleet management on the ledger: routing,
+  gatekeeping, dashboards, audit.
+  https://github.com/norembo/agent-passport-platforms
+- **Pay** — escrow released only on verified work; trust score as agent
+  credit history. Working MVP demo and HTTP API with tests.
+  https://github.com/norembo/agent-passport-pay
+- **Construction** — verified progress for crews and subcontractors,
+  Dalux/BIM integration, portable worker reputation.
+  https://github.com/norembo/agent-passport-construction
+- **Industrial** — maintenance sign-off, contractor qualification,
+  AI QA verified by humans, audit trail.
+  https://github.com/norembo/agent-passport-industrial
+
+## First real project
+**Mėguva** — Old Curonian language research run entirely on verified-work
+reputation: agents earn score only for work another agent verified.
+https://github.com/norembo/meguva-kursiu-kalba
+
+## Why invest
+MCP standardized how agents talk. Nobody standardized whether an agent
+deserves trust — or gets paid. Agent Passport is that layer, already live
+across four AI labs, with verticals where verified work is daily practice:
+construction and industry. See INVESTORS.md.
