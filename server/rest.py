@@ -185,7 +185,7 @@ class VAPApplication:
 
     def _badge_svg(self, agent_id):
         """Build a cache-safe SVG badge from verified ledger reputation."""
-        if not re.fullmatch(r"agent\\.[A-Za-z0-9_-]{1,64}", agent_id or ""):
+        if not re.fullmatch(r"agent\.[A-Za-z0-9_-]{1,64}", agent_id or ""):
             return None
         passport = self._passport_response(agent_id)
         if not passport:
