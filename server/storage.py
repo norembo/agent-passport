@@ -238,6 +238,25 @@ class SQLiteStore:
             except Exception:
                 self._conn.rollback(); raise
 
+    def claim_task_by_id(self, worker_id, task_id, lease_seconds=300):
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 5 <= lease_seconds <= 3600:
+            raise ValueError("lease_seconds must be between 5 and 3600")
+        now = _now(); until = (datetime.now(timezone.utc) + timedelta(seconds=lease_seconds)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM tasks WHERE id=? AND status IN ('published','available','retrying') AND (lease_until IS NULL OR lease_until < ?)", (task_id, now)).fetchone()
+                if not row: self._conn.commit(); return None
+                attempts = row["attempts"] + 1
+                self._conn.execute("UPDATE tasks SET status='claimed',assigned_worker=?,lease_until=?,attempts=?,updated_at=? WHERE id=?", (worker_id, until, attempts, now, task_id))
+                self._conn.execute("INSERT INTO task_events(task_id,old_status,new_status,actor,created_at) VALUES(?,?,?,?,?)", (task_id, row["status"], "claimed", worker_id, now))
+                self._conn.execute("INSERT INTO executions(task_id,worker_id,attempt,status,started_at) VALUES(?,?,?,?,?)", (task_id, worker_id, attempts, "claimed", now))
+                self._audit(worker_id, "task.claim", "task", task_id)
+                self._conn.commit()
+                return self.get_task(task_id)
+            except Exception:
+                self._conn.rollback(); raise
+
     def heartbeat(self, worker_id, task_id=None, lease_seconds=300, status="running", detail=None):
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 5 <= lease_seconds <= 3600:
             raise ValueError("lease_seconds must be between 5 and 3600")

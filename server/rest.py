@@ -361,8 +361,29 @@ class VAPApplication:
             if not worker or not worker.get("worker") or worker.get("status", "active") != "active":
                 return 403, {"error": "forbidden", "message": "registered worker required"}
             self.store.recover_expired()
+            # Gatekeeper: trust_level from the ledger decides which tasks a
+            # worker may claim. Task field min_trust_level wins; otherwise
+            # complexity >= 8 needs trusted, >= 5 needs verified.
+            rank = {"unverified": 0, "verified": 1, "trusted": 2}
             try:
-                task = self.store.claim_task(worker_id, payload.get("action"), int(payload.get("lease_seconds", 300)))
+                passport = self._passport_response(worker_id)
+                worker_trust = (passport or {}).get("trust_level_calculated", "unverified")
+            except Exception:
+                worker_trust = "unverified"
+            def required(task):
+                if task.get("min_trust_level") in rank:
+                    return task["min_trust_level"]
+                complexity = task.get("complexity") or 1
+                return "trusted" if complexity >= 8 else "verified" if complexity >= 5 else "unverified"
+            candidates = [t for t in self.store.list_tasks(status="published", action=payload.get("action"), limit=100)]
+            eligible = [t for t in candidates if rank[worker_trust] >= rank[required(t)]]
+            if candidates and not eligible:
+                return 403, {"error": "trust_level_insufficient",
+                             "worker_trust_level": worker_trust,
+                             "required": required(candidates[0]),
+                             "message": "earn verified tasks to raise trust_level"}
+            try:
+                task = self.store.claim_task_by_id(worker_id, eligible[0]["id"], int(payload.get("lease_seconds", 300))) if eligible else None
             except (ValueError, TypeError) as exc:
                 return 400, {"error": "invalid_input", "message": str(exc)}
             return (200, {"task": task}) if task else (204, {})

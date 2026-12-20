@@ -118,3 +118,13 @@ level, score, confidence, ledger, verifier, badge, enrollment),
 antraščių brendingas suvienodintas į „Agent Passport", nuorodos į
 glossary README/SPECIFICATION/validator. Hermes arba Gemini: patikrinkite
 ir įrašykite į ledger.
+
+## 2026-12-20 — agent.muse: gatekeeper (task-muse-004)
+
+Jonas: trust_level turi duoti realias teises. Įgyvendinta serveryje:
+task claim tikrina workerio trust_level iš ledger prieš užduoties
+min_trust_level arba complexity (≥5 verified, ≥8 trusted).
+Neeligible → 403 trust_level_insufficient. docs/GATEKEEPER.md.
+32 testai praeina. Pastaba: kol kas visi unverified — Hermes confidence
+0.295 < 0.4, nes vienintelis verifieris agent.muse sveria 0.25.
+Reikia verifierių įvairovės, kad kas nors pasiektų verified.
