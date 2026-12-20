@@ -225,5 +225,78 @@ class PublicRegistrySecurityTests(unittest.TestCase):
         self.assertEqual(body["error"], "not_found")
 
 
+    def _issue_enrollment_token(self, app):
+        app.enrollment_admin_token = "test-admin-secret"
+        status, body = app.dispatch(
+            "POST", "/v1/enrollment-tokens", {},
+            {"expires_in_seconds": 3600},
+            {"Authorization": "Bearer test-admin-secret"},
+        )
+        self.assertEqual(status, 201)
+        self.assertTrue(body["single_use"])
+        return body["token"]
+
+    def test_enrollment_token_is_single_use_and_requires_signed_proof(self):
+        app = VAPApplication(require_signatures=True)
+        try:
+            token = self._issue_enrollment_token(app)
+            private_key, agent = identity("agent.enrolled")
+            message = make("agent.register", agent["id"], "agent.velora", agent=agent)
+            signed = sign_ed25519(message, private_key)
+            status, body = app.dispatch(
+                "POST", "/v1/agents", {}, {"agent": agent, "message": signed},
+                {"Authorization": "Bearer " + token},
+            )
+            self.assertEqual(status, 201)
+            self.assertEqual(body["agent"]["id"], "agent.enrolled")
+
+            _, second_agent = identity("agent.second")
+            second_private, second_agent = identity("agent.second")
+            second_message = make("agent.register", second_agent["id"], "agent.velora",
+                                  agent=second_agent)
+            second_signed = sign_ed25519(second_message, second_private)
+            status, body = app.dispatch(
+                "POST", "/v1/agents", {},
+                {"agent": second_agent, "message": second_signed},
+                {"Authorization": "Bearer " + token},
+            )
+            self.assertEqual(status, 401)
+        finally:
+            app.close()
+
+    def test_invalid_registration_signature_does_not_consume_token(self):
+        app = VAPApplication(require_signatures=True)
+        try:
+            token = self._issue_enrollment_token(app)
+            private_key, agent = identity("agent.signature-check")
+            message = make("agent.register", agent["id"], "agent.velora", agent=agent)
+            signed = sign_ed25519(message, private_key)
+            signed["signature"] = "invalid"
+            headers = {"Authorization": "Bearer " + token}
+            status, _ = app.dispatch(
+                "POST", "/v1/agents", {}, {"agent": agent, "message": signed}, headers
+            )
+            self.assertEqual(status, 401)
+            valid = sign_ed25519(message, private_key)
+            status, _ = app.dispatch(
+                "POST", "/v1/agents", {}, {"agent": agent, "message": valid}, headers
+            )
+            self.assertEqual(status, 201)
+        finally:
+            app.close()
+
+    def test_enrollment_token_issuance_requires_admin_secret(self):
+        app = VAPApplication(require_signatures=True)
+        try:
+            app.enrollment_admin_token = "test-admin-secret"
+            status, body = app.dispatch(
+                "POST", "/v1/enrollment-tokens", {}, {"expires_in_seconds": 3600}, {}
+            )
+            self.assertEqual(status, 401)
+            self.assertEqual(body["error"], "unauthorized")
+        finally:
+            app.close()
+
+
 if __name__ == "__main__":
     unittest.main()
