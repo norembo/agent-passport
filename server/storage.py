@@ -154,10 +154,17 @@ class SQLiteStore:
             (message["message_id"], message.get("from"), message.get("to"),
              message.get("type"), _json(message), _now()))
 
-    def list_agents(self, capability=None, availability=None):
-        rows = self._conn.execute("SELECT document FROM agents WHERE status='active' ORDER BY id").fetchall()
+    def list_agents(self, capability=None, availability=None, limit=50, offset=0):
+        limit = max(1, min(int(limit), 100))
+        offset = max(0, int(offset))
+        rows = self._conn.execute(
+            "SELECT document FROM agents WHERE status='active' ORDER BY id"
+        ).fetchall()
         agents = [_loads(r["document"]) for r in rows]
-        return [a for a in agents if (not capability or capability in a.get("capabilities", [])) and (not availability or a.get("availability") == availability)]
+        filtered = [a for a in agents
+                    if (not capability or capability in a.get("capabilities", []))
+                    and (not availability or a.get("availability") == availability)]
+        return filtered[offset:offset + limit]
 
     def create_task(self, task):
         max_retries = task.get("max_retries", 3)
@@ -192,13 +199,19 @@ class SQLiteStore:
     def get_task(self, task_id):
         return self._task(self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
 
-    def list_tasks(self, status=None, action=None):
+    def list_tasks(self, status=None, action=None, agent_id=None, limit=50, offset=0):
+        limit = max(1, min(int(limit), 100))
+        offset = max(0, int(offset))
         q, args = "SELECT * FROM tasks", []
         clauses = []
         if status: clauses.append("status=?"); args.append(status)
         if action: clauses.append("action=?"); args.append(action)
+        if agent_id:
+            clauses.append("(created_by=? OR assigned_worker=?)")
+            args.extend((agent_id, agent_id))
         if clauses: q += " WHERE " + " AND ".join(clauses)
-        q += " ORDER BY created_at"
+        q += " ORDER BY created_at, id LIMIT ? OFFSET ?"
+        args.extend((limit, offset))
         return [self._task(r) for r in self._conn.execute(q, args)]
 
     def claim_task(self, worker_id, action=None, lease_seconds=300):
