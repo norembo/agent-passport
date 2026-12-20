@@ -120,26 +120,30 @@ class PublicRegistrySecurityTests(unittest.TestCase):
 
     def test_passport_api_fails_closed_on_tampered_ledger(self):
         import rest
-        with tempfile.TemporaryDirectory() as tmp:
-            passport_dir = Path(tmp) / "passports"
-            passport_dir.mkdir()
-            rest.PASSPORT_PATH = passport_dir
-            passport = create_passport("agent.owner", "Owner", "tests", ["echo"])
-            (passport_dir / "agent.owner.json").write_text(
-                json.dumps(passport), encoding="utf-8"
-            )
-            ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
-            entry = dict(ledger.entries[0])
-            entry["evidence"] = {"note": "tampered"}
-            ledger_path = Path(tmp) / "ledger.jsonl"
-            ledger_path.write_text(
-                ledger.to_jsonl() + json.dumps(entry) + "\n", encoding="utf-8"
-            )
-            status, body = self.app.dispatch(
-                "GET", "/v1/passports/agent.owner", {}, {}
-            )
-            self.assertEqual(status, 503)
-            self.assertEqual(body["error"], "reputation_unavailable")
+        original_path = rest.PASSPORT_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                passport_dir = Path(tmp) / "passports"
+                passport_dir.mkdir()
+                rest.PASSPORT_PATH = passport_dir
+                passport = create_passport("agent.owner", "Owner", "tests", ["echo"])
+                (passport_dir / "agent.owner.json").write_text(
+                    json.dumps(passport), encoding="utf-8"
+                )
+                ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+                entry = dict(ledger.entries[0])
+                entry["evidence"] = {"note": "tampered"}
+                ledger_path = Path(tmp) / "ledger.jsonl"
+                ledger_path.write_text(
+                    ledger.to_jsonl() + json.dumps(entry) + "\\n", encoding="utf-8"
+                )
+                status, body = self.app.dispatch(
+                    "GET", "/v1/passports/agent.owner", {}, {}
+                )
+                self.assertEqual(status, 503)
+                self.assertEqual(body["error"], "reputation_unavailable")
+        finally:
+            rest.PASSPORT_PATH = original_path
 
 
 if __name__ == "__main__":
