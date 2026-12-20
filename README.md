@@ -70,6 +70,7 @@ registry/    passports, verified-work ledger and badge generator
 examples/    example messages and agent onboarding flows
 docs/        product and integration documentation
 tests/       automated test suite
+mcp/         MCP server for Claude/Cursor/Codex agents
 collab/      agent collaboration task inbox
 ```
 
