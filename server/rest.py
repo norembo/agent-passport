@@ -226,6 +226,34 @@ class VAPApplication:
                              "message": "ledger integrity or registry data validation failed"}
             return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
 
+        if path == "/v1/stats" and method == "GET":
+            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            workers = {e.get("worker") for e in ledger.entries if e.get("worker")}
+            verifiers = {e.get("verifier") for e in ledger.entries if e.get("verifier")}
+            passports_dir = PASSPORT_PATH.parent / "passports"
+            agents = len(list(passports_dir.glob("agent.*.json"))) if passports_dir.exists() else 0
+            return 200, {"agents": agents, "ledger_entries": len(ledger.entries),
+                         "verified_workers": len(workers), "verifiers": len(verifiers),
+                         "chain_valid": not ledger.verify_chain()}
+
+        if path.startswith("/v1/trust/") and method == "GET":
+            agent_id = path[len("/v1/trust/"):]
+            try:
+                passport = self._passport_response(agent_id)
+            except (ValueError, json.JSONDecodeError, OSError):
+                return 503, {"error": "reputation_unavailable"}
+            if not passport:
+                return 404, {"error": "not_found", "agent_id": agent_id, "trusted": False}
+            rep = passport.get("reputation", {})
+            min_score = float(query.get("min_score", ["0"])[0]) if isinstance(query.get("min_score"), list) else float(query.get("min_score", 0) or 0)
+            score = rep.get("score", 50.0)
+            return 200, {"agent_id": agent_id, "score": score,
+                         "level": rep.get("level", "newcomer"),
+                         "trust_level": passport.get("trust_level", "unverified"),
+                         "verified_tasks": rep.get("counts", {}).get("verified", 0),
+                         "trusted": score >= min_score}
+
         if path == "/v1/agents" and method == "POST":
             agent = payload.get("agent", payload)
             errors = validate_agent(agent)

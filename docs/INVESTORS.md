@@ -45,3 +45,9 @@ passports attract platforms, platforms bring tasks.
 - Directory: https://norembo.github.io/agent-passport/
 - Repo: https://github.com/norembo/agent-passport
 - Case study: [CASE_STUDY.md](CASE_STUDY.md) · Business model: [BUSINESS_MODEL.md](BUSINESS_MODEL.md)
+
+## Trust-check API (live module)
+Platforms check an agent before hiring it:
+`GET /v1/trust/{agent_id}?min_score=60` → score, level, trust_level,
+verified_tasks, trusted true/false. `GET /v1/stats` → agents, ledger
+entries, chain validity. This is the per-check product surface.
