@@ -21,7 +21,7 @@ from vap import Bus, Registry, validate_agent, validate, verify_ed25519
 from storage import SQLiteStore
 PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
-from passport import Ledger, reputation, promoted_trust_level
+from passport import is_frozen, Ledger, reputation, promoted_trust_level
 
 
 class VAPApplication:
@@ -367,6 +367,16 @@ class VAPApplication:
             # Gatekeeper: trust_level from the ledger decides which tasks a
             # worker may claim. Task field min_trust_level wins; otherwise
             # complexity >= 8 needs trusted, >= 5 needs verified.
+            # Emergency freeze: frozen agents cannot claim new tasks.
+            try:
+                from pathlib import Path as _P
+                _ledger_path = _P(__file__).resolve().parents[1] / "registry" / "ledger.jsonl"
+                _entries = Ledger.from_jsonl(_ledger_path.read_text(encoding="utf-8")).entries if _ledger_path.exists() else []
+                if is_frozen(_entries, worker_id):
+                    return 403, {"error": "agent_frozen",
+                                 "message": "agent is frozen by operator"}
+            except Exception:
+                pass
             rank = {"unverified": 0, "verified": 1, "trusted": 2}
             try:
                 passport = self._passport_response(worker_id)

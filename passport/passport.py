@@ -579,3 +579,165 @@ def validate_attestation(passport):
     if att["type"] != "none" and not att.get("evidence"):
         return ["attestation.evidence privalomas aparatiniam pririšimui"]
     return []
+
+
+# ------------------------------------------------------- disputes / appeals
+def open_dispute(ledger, rejected_entry, reason, timestamp=None):
+    """result.dispute: worker appeals a verification_rejected outcome.
+    Reviewed by 2-3 independent trusted verifiers (majority decides)."""
+    if rejected_entry.get("outcome") != "verification_rejected":
+        raise ValueError("only verification_rejected can be disputed")
+    return ledger._append({
+        "type": "result.dispute", "task_id": rejected_entry["task_id"],
+        "worker": rejected_entry["worker"], "verifier": None,
+        "action": "result.dispute", "outcome": None, "complexity": None,
+        "on_time": None, "quality": None,
+        "evidence": {"disputes": rejected_entry.get("entry_id"),
+                     "original_verifier": rejected_entry.get("verifier"),
+                     "reason": reason, "status": "open",
+                     "required_reviewers": 3},
+    }, timestamp)
+
+
+def resolve_dispute(ledger, dispute_entry, reviewers, votes_for_worker,
+                    timestamp=None):
+    """Majority of independent reviewers decides. Reviewers must not be
+    the worker or the original verifier."""
+    worker = dispute_entry["worker"]
+    original = (dispute_entry.get("evidence") or {}).get("original_verifier")
+    independent = [r for r in reviewers if r not in (worker, original)]
+    if len(independent) < 2:
+        raise ValueError("need at least 2 independent reviewers")
+    upheld = votes_for_worker * 2 > len(independent)
+    return ledger._append({
+        "type": "dispute.resolution", "task_id": dispute_entry["task_id"],
+        "worker": worker, "verifier": independent[0],
+        "action": "dispute.resolution",
+        "outcome": "verified" if upheld else "verification_rejected",
+        "complexity": 1, "on_time": None, "quality": 1.0 if upheld else 0.0,
+        "evidence": {"dispute": dispute_entry.get("entry_id"),
+                     "reviewers": independent,
+                     "votes_for_worker": votes_for_worker,
+                     "appeal_upheld": upheld},
+    }, timestamp)
+
+
+# ------------------------------------------------------- SLA / cost profile
+def sla_metrics(entries, agent_id):
+    """Objective performance next to the quality score: on_time rate,
+    error rate, average response time (evidence.response_seconds),
+    average cost (evidence.cost) and token efficiency."""
+    mine = [e for e in entries if e.get("type") == "task_outcome"
+            and e.get("worker") == agent_id]
+    if not mine:
+        return {"agent_id": agent_id, "tasks": 0}
+    timed = [e for e in mine if e.get("on_time") is not None]
+    responses = [(e.get("evidence") or {}).get("response_seconds") for e in mine]
+    responses = [r for r in responses if isinstance(r, (int, float))]
+    costs = [(e.get("evidence") or {}).get("cost") for e in mine]
+    costs = [c for c in costs if isinstance(c, (int, float))]
+    tokens = [(e.get("evidence") or {}).get("tokens") for e in mine]
+    tokens = [t for t in tokens if isinstance(t, (int, float))]
+    errors = sum(1 for e in mine if e.get("outcome") != "verified")
+    return {
+        "agent_id": agent_id, "tasks": len(mine),
+        "on_time_rate": round(sum(1 for e in timed if e["on_time"]) / len(timed), 3) if timed else None,
+        "error_rate": round(errors / len(mine), 3),
+        "avg_response_seconds": round(sum(responses) / len(responses), 1) if responses else None,
+        "avg_cost": round(sum(costs) / len(costs), 4) if costs else None,
+        "avg_tokens": round(sum(tokens) / len(tokens)) if tokens else None,
+    }
+
+
+# ------------------------------------------------------- emergency freeze
+def freeze_agent(ledger, agent_id, operator, reason, timestamp=None):
+    """Signed status:frozen signal — agent loses the right to take new
+    tasks within seconds, without waiting for key revocation."""
+    return ledger._append({
+        "type": "agent.freeze", "task_id": None, "worker": agent_id,
+        "verifier": operator, "action": "agent.freeze", "outcome": None,
+        "complexity": None, "on_time": None, "quality": None,
+        "evidence": {"status": "frozen", "reason": reason},
+    }, timestamp)
+
+
+def is_frozen(entries, agent_id):
+    frozen = False
+    for e in entries:
+        if e.get("worker") != agent_id:
+            continue
+        if e.get("type") == "agent.freeze":
+            frozen = True
+        elif e.get("type") == "agent.unfreeze":
+            frozen = False
+    return frozen
+
+
+# ------------------------------------------------------- offline snapshot
+def offline_snapshot(entries, agent_id, passports, private_key_pem, signer):
+    """Compact signed snapshot (QR/small JSON) to verify trust_level in
+    air-gapped networks. Includes ledger root hash as Merkle-style proof
+    anchor against the last checkpoint."""
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    rep = reputation(entries, agent_id, passports)
+    snapshot = {
+        "type": "passport.snapshot", "agent_id": agent_id,
+        "trust_level": promoted_trust_level(entries, agent_id, passports),
+        "score": rep["score"], "confidence": rep["confidence"],
+        "verified_tasks": rep["counts"]["verified"],
+        "ledger_entries": len(entries),
+        "ledger_root": entries[-1]["hash"] if entries else None,
+        "frozen": is_frozen(entries, agent_id),
+        "issued_at": _now(), "signer": signer,
+    }
+    key = serialization.load_pem_private_key(private_key_pem, password=None)
+    snapshot["signature"] = {"algorithm": "ed25519",
+                             "value": base64.b64encode(
+                                 key.sign(canonical(snapshot).encode())).decode()}
+    return snapshot
+
+
+def verify_snapshot(snapshot, signer_public_key_pem):
+    import base64
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+    body = {k: v for k, v in snapshot.items() if k != "signature"}
+    try:
+        serialization.load_pem_public_key(signer_public_key_pem).verify(
+            base64.b64decode(snapshot["signature"]["value"]),
+            canonical(body).encode())
+    except (InvalidSignature, KeyError, ValueError):
+        return {"valid": False, "reason": "bad signature"}
+    return {"valid": True, "agent_id": snapshot["agent_id"],
+            "trust_level": snapshot["trust_level"], "frozen": snapshot["frozen"]}
+
+
+# ------------------------------------------------------- compliance export
+def compliance_export(entries, agent_id=None):
+    """One-command audit report (EU AI Act style): which agent did what,
+    when, verified by whom. JSON; render to PDF downstream."""
+    rows = []
+    for e in entries:
+        if agent_id and e.get("worker") != agent_id:
+            continue
+        if e.get("type") not in ("task_outcome", "key.rotate", "key.revoke",
+                                 "agent.freeze", "result.dispute"):
+            continue
+        rows.append({"index": e["index"], "timestamp": e["timestamp"],
+                     "agent": e.get("worker"), "action": e.get("action"),
+                     "task_id": e.get("task_id"), "outcome": e.get("outcome"),
+                     "verified_by": e.get("verifier"), "hash": e["hash"]})
+    return {"generated_at": _now(), "agent_id": agent_id,
+            "entries": len(rows), "records": rows}
+
+
+# ------------------------------------------------------- lineage / forking
+def lineage_inheritance(entries, predecessor_id, passports=None):
+    """v2 inherits part of v1 trust with reduced confidence, keeping a
+    cryptographic link (predecessor field in the new passport)."""
+    rep = reputation(entries, predecessor_id, passports)
+    return {"predecessor": predecessor_id,
+            "inherited_score": round(50 + (rep["score"] - 50) * 0.5, 2),
+            "inherited_confidence": round(rep["confidence"] * 0.5, 4),
+            "note": "half the distance from neutral, half the confidence"}
