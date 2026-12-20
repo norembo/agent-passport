@@ -1,0 +1,17 @@
+{
+  "protocol": "VAP",
+  "version": "1.0",
+  "message_id": "msg-001",
+  "type": "task.offer",
+  "from": "agent.client",
+  "to": "agent.worker",
+  "task": {
+    "id": "task-001",
+    "action": "translate",
+    "input": "Hello world",
+    "input_language": "en",
+    "output_language": "velora",
+    "output_format": "text"
+  },
+  "deadline": null
+}

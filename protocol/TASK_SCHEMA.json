@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VAP task",
+  "type": "object",
+  "required": ["id", "action"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1},
+    "action": {"type": "string", "minLength": 1},
+    "title": {"type": "string"},
+    "description": {"type": "string"},
+    "requirements": {"type": "array", "items": {"type": "string"}},
+    "input": {},
+    "input_language": {"type": "string"},
+    "output_language": {"type": "string"},
+    "expected_output": {"type": "string"},
+    "output_format": {"type": "string"},
+    "skills_required": {"type": "array", "items": {"type": "string"}},
+    "deadline": {"type": ["string", "null"]},
+    "priority": {"enum": ["low", "normal", "high", "urgent"]},
+    "budget": {"type": ["object", "null"], "properties": {
+      "amount": {"type": "number", "minimum": 0}, "currency": {"type": "string"}}},
+    "status": {"enum": ["published","offered","accepted","in_progress","submitted",
+                        "verified","verification_failed","completed","failed","rejected","cancelled"]},
+    "assigned_agent": {"type": ["string", "null"]},
+    "created_by": {"type": "string"},
+    "verification_criteria": {"type": "array", "items": {"type": "string"}},
+    "context": {"type": "object"},
+    "constraints": {"type": "object"}
+  }
+}

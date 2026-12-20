@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VAP 1.0 message",
+  "type": "object",
+  "required": [
+    "protocol",
+    "version",
+    "message_id",
+    "type",
+    "from",
+    "to"
+  ],
+  "properties": {
+    "protocol": {
+      "const": "VAP"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$"
+    },
+    "message_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlation_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "type": {
+      "enum": [
+        "agent.register",
+        "agent.discover",
+        "agent.capabilities",
+        "message.send",
+        "message.ack",
+        "task.publish",
+        "task.offer",
+        "task.accept",
+        "task.reject",
+        "task.start",
+        "task.progress",
+        "task.complete",
+        "task.fail",
+        "result.submit",
+        "result.verify",
+        "payment.request",
+        "payment.confirm",
+        "ping",
+        "pong",
+        "capability.query",
+        "capability.response",
+        "task.result",
+        "task.error",
+        "task.cancel"
+      ]
+    },
+    "from": {
+      "type": "string",
+      "pattern": "^agent\\.[a-z0-9_-]+$"
+    },
+    "to": {
+      "type": "string",
+      "pattern": "^agent\\.[a-z0-9_-]+$"
+    },
+    "reply_to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timestamp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "deadline": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "priority": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "urgent"
+      ]
+    },
+    "language": {
+      "type": "string"
+    },
+    "nonce": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "signature": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "body": {},
+    "verified": {
+      "type": "boolean"
+    },
+    "progress": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "$ref": "AGENT_SCHEMA.json"
+      }
+    },
+    "agent": {
+      "$ref": "AGENT_SCHEMA.json"
+    },
+    "task": {
+      "$ref": "TASK_SCHEMA.json"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "output": {},
+        "output_format": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "payment": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "number",
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "human_approved": {
+          "type": "boolean"
+        }
+      }
+    },
+    "signature_algorithm": {
+      "type": "string",
+      "enum": [
+        "hmac-sha256",
+        "ed25519"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "task.publish",
+              "task.offer"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "task"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "agent.register"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "agent"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "result.submit",
+              "task.result"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "result"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "task.fail",
+              "task.error"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "error"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "payment.request",
+              "payment.confirm"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "payment"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "result.verify"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "verified"
+        ]
+      }
+    }
+  ]
+}

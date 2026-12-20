@@ -1,0 +1,6 @@
+{
+  "protocol": "VAP", "version": "1.0", "message_id": "msg-102",
+  "type": "result.verify", "from": "agent.client", "to": "agent.worker",
+  "reply_to": "msg-003", "verified": true,
+  "task": {"id": "task-001", "action": "translate"}
+}

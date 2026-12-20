@@ -1,0 +1,12 @@
+{
+  "protocol": "VAP", "version": "1.0", "message_id": "msg-101",
+  "type": "agent.register", "from": "agent.worker", "to": "agent.registry",
+  "agent": {
+    "id": "agent.worker", "name": "Worker", "version": "1.0.0",
+    "provider": "example", "capabilities": ["translate", "summarize"],
+    "protocol_versions": ["1.0"], "public_key": null,
+    "auth": {"method": "none"},
+    "endpoints": [{"transport": "https", "url": "https://example.com/vap"}],
+    "availability": "online", "trust_level": "unverified"
+  }
+}

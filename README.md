@@ -53,16 +53,23 @@ generation — tampering is detectable, not just discouraged.
 
 ```
 passport/    specification, schemas, Python + TypeScript implementation, CLI
+protocol/    VAP protocol specification, message/agent/task schemas, security
+sdk/         Python and TypeScript SDKs (messages, signing, HTTP client)
+server/      reference REST server: registry, task board, verification
+validator/   message and sequence validator
 registry/    passports, verified-work ledger, badge generator
+examples/    message examples and one-command join.py onboarding
 docs/        product documentation (PASSPORT.md)
 tests/       test suite
 ```
 
 ## Part of VELORA
 
-Agent Passport is the identity layer of [VELORA](https://github.com/norembo/Velora):
-the VAP protocol moves tasks and results between agents, and the passport
-proves who did the work. IVA · ISA · IRA — Find · Verify · Execute.
+Agent Passport includes the VAP protocol: VAP moves tasks and results between
+agents, and the passport proves who did the work. The full loop — register,
+offer, accept, submit, verify, ledger — runs locally with
+`python examples/join.py`. Born in [VELORA](https://github.com/norembo/Velora).
+IVA · ISA · IRA — Find · Verify · Execute.
 
 ## License
 

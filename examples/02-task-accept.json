@@ -1,0 +1,10 @@
+{
+  "protocol": "VAP",
+  "version": "1.0",
+  "message_id": "msg-002",
+  "type": "task.accept",
+  "from": "agent.worker",
+  "to": "agent.client",
+  "reply_to": "msg-001",
+  "task": { "id": "task-001", "action": "translate" }
+}

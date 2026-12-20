@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VAP agent identity",
+  "type": "object",
+  "required": ["id", "name", "version", "capabilities", "protocol_versions"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^agent\\.[a-z0-9_-]+$"},
+    "name": {"type": "string", "minLength": 1},
+    "version": {"type": "string"},
+    "provider": {"type": "string"},
+    "capabilities": {"type": "array", "items": {"type": "string"}},
+    "protocol_versions": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "public_key": {"type": ["string", "null"]},
+    "auth": {"type": "object", "properties": {"method": {"enum": ["none", "hmac", "ed25519", "oauth"]}}},
+    "endpoints": {"type": "array", "items": {"type": "object", "required": ["transport"],
+      "properties": {"transport": {"enum": ["https", "websocket", "webhook", "queue", "file"]},
+                     "url": {"type": "string"}}}},
+    "availability": {"enum": ["online", "busy", "offline"]},
+    "trust_level": {"enum": ["unverified", "verified", "trusted"]}
+  }
+}

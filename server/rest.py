@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""VELORA VAP REST reference server. Python standard library only."""
+import json
+import hmac
+import os
+import re
+import threading
+import uuid
+import sys
+from pathlib import Path
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+SDK_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", "python"))
+if SDK_PATH not in sys.path:
+    sys.path.insert(0, SDK_PATH)
+
+from vap import Bus, Registry, validate_agent, validate, verify_ed25519
+from storage import SQLiteStore
+PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
+from passport import Ledger, reputation, promoted_trust_level
+
+
+class VAPApplication:
+    def __init__(self, require_signatures=None, db_path=None, store=None):
+        db_path = db_path if db_path is not None else os.getenv("VELORA_DB_PATH", ":memory:")
+        if db_path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        self.store = store or SQLiteStore(db_path)
+        self.registry = Registry()
+        for agent in self.store.list_agents():
+            self.registry.register(agent)
+        self.bus = Bus(self.registry, require_signatures=(
+            os.getenv("VELORA_REQUIRE_SIGNATURES", "0") == "1"
+            if require_signatures is None else require_signatures))
+        self.tasks = {}
+        self.lock = threading.RLock()
+        self.enrollment_token = os.getenv("VELORA_ENROLLMENT_TOKEN")
+
+    def close(self):
+        self.store.close()
+
+    def _passport_response(self, agent_id):
+        path = PASSPORT_PATH / (agent_id + ".json")
+        if path.exists():
+            passport = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            agent = self.store.get_agent(agent_id)
+            if not agent:
+                return None
+            passport = {"passport_version": "1.0", "agent_id": agent_id,
+                        "name": agent.get("name", agent_id),
+                        "provider": agent.get("provider", "unknown"),
+                        "capabilities": agent.get("capabilities", []),
+                        "protocol_versions": agent.get("protocol_versions", ["1.0"]),
+                        "public_key": {"algorithm": "none", "key": None},
+                        "trust_level": "unverified", "status": agent.get("status", "active"),
+                        "created_at": agent.get("created_at", ""), "endpoints": []}
+        ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+        ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+        passports = {}
+        for item in PASSPORT_PATH.glob("*.json"):
+            data = json.loads(item.read_text(encoding="utf-8")); passports[data["agent_id"]] = data
+        result = dict(passport)
+        result["trust_level_calculated"] = promoted_trust_level(ledger.entries, agent_id, passports)
+        result["reputation"] = reputation(ledger.entries, agent_id, passports)
+        return result
+
+    def _authenticate_worker(self, worker_id, payload, expected_type, bound_fields, require_worker=True):
+        if not self.bus.require_signatures:
+            return True
+        auth = payload.get("auth")
+        worker = self.store.get_agent(worker_id) if worker_id else None
+        if not worker or (require_worker and worker.get("worker") is not True) or worker.get("status", "active") != "active":
+            return False
+        if not isinstance(auth, dict) or auth.get("type") != expected_type or auth.get("from") != worker_id:
+            return False
+        if auth.get("signature_algorithm") != "ed25519" or not verify_ed25519(auth, worker.get("public_key") or ""):
+            return False
+        try:
+            stamp = datetime.fromisoformat(auth["timestamp"].replace("Z", "+00:00"))
+            age = abs((datetime.now(timezone.utc) - stamp).total_seconds())
+        except (KeyError, TypeError, ValueError):
+            return False
+        if age > 300 or not auth.get("nonce"):
+            return False
+        for field in bound_fields:
+            if auth.get(field) != payload.get(field):
+                return False
+        return self.store.consume_nonce("worker", worker_id, auth["nonce"],
+                                        stamp.timestamp() + 600)
+
+    def _verify_enrollment(self, agent, payload, headers):
+        """Require an out-of-band invite token and signed proof of key possession."""
+        if not self.bus.require_signatures:
+            return True
+        if not self.enrollment_token:
+            return False
+        supplied = (headers or {}).get("Authorization", "")
+        expected = "Bearer " + self.enrollment_token
+        if not hmac.compare_digest(supplied, expected):
+            return False
+        envelope = payload.get("message")
+        if not isinstance(envelope, dict):
+            return False
+        if (envelope.get("type") != "agent.register"
+                or envelope.get("from") != agent.get("id")
+                or envelope.get("to") != "agent.velora"
+                or envelope.get("agent") != agent
+                or envelope.get("signature_algorithm") != "ed25519"
+                or not verify_ed25519(envelope, agent.get("public_key") or "")):
+            return False
+        try:
+            stamp = datetime.fromisoformat(envelope["timestamp"].replace("Z", "+00:00"))
+            age = abs((datetime.now(timezone.utc) - stamp).total_seconds())
+        except (KeyError, TypeError, ValueError):
+            return False
+        nonce = envelope.get("nonce")
+        if age > 300 or not isinstance(nonce, str) or not nonce or len(nonce) > 256:
+            return False
+        return self.store.consume_nonce("enrollment", agent["id"], nonce,
+                                        stamp.timestamp() + 600)
+
+    def dispatch(self, method, path, query, payload, headers=None):
+        if path == "/health" and method == "GET":
+            return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
+
+        if path.startswith("/v1/passports/") and method == "GET":
+            agent_id = path[len("/v1/passports/"):]
+            passport = self._passport_response(agent_id)
+            return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
+
+        if path == "/v1/agents" and method == "POST":
+            agent = payload.get("agent", payload)
+            errors = validate_agent(agent)
+            if errors:
+                return 400, {"error": "invalid_input", "details": errors}
+            if self.bus.require_signatures and not self._verify_enrollment(agent, payload, headers):
+                return 401, {"error": "unauthorized", "message": "valid enrollment token and signed agent.register proof required"}
+            with self.lock:
+                try:
+                    self.registry.register(agent)
+                    self.store.register_agent(agent)
+                except ValueError as exc:
+                    return 409, {"error": "registration_rejected", "message": str(exc)}
+            return 201, {"agent": self._public_agent(agent)}
+
+        if path == "/v1/agents" and method == "GET":
+            params = query
+            capability = params.get("capability", [None])[0]
+            availability = params.get("availability", [None])[0]
+            return 200, {"agents": [self._public_agent(a) for a in
+                self.store.list_agents(capability, availability)]}
+
+        if path.startswith("/v1/agents/") and method == "GET" and not path.endswith("/tasks"):
+            agent_id = path[len("/v1/agents/"):]
+            agent = self.registry.agents.get(agent_id)
+            if not agent or agent.get("status") == "suspended":
+                return 404, {"error": "not_found"}
+            return 200, {"agent": self._public_agent(agent)}
+
+        if path == "/v1/tasks" and method == "POST":
+            task = dict(payload.get("task", payload))
+            creator = task.get("created_by")
+            if self.bus.require_signatures:
+                envelope = payload.get("message")
+                if not isinstance(envelope, dict) or envelope.get("from") != creator:
+                    return 401, {"error": "unauthorized", "message": "signed task.publish envelope required"}
+                if envelope.get("type") != "task.publish" or envelope.get("task") != task:
+                    return 400, {"error": "invalid_input", "message": "signed envelope task must match request task"}
+                envelope_errors = validate(envelope)
+                if envelope_errors:
+                    return 400, {"error": "invalid_input", "details": envelope_errors}
+                try:
+                    self.bus._authenticate(envelope)
+                except ValueError as exc:
+                    return 401, {"error": "unauthorized", "message": str(exc)}
+                if not self.store.consume_nonce("task.publish", creator,
+                                                envelope.get("nonce", ""),
+                                                datetime.now(timezone.utc).timestamp() + 600):
+                    return 401, {"error": "replay_detected"}
+            if not creator or creator not in self.registry.agents:
+                return 403, {"error": "forbidden", "message": "created_by must be a registered agent"}
+            if self.registry.agents[creator].get("status", "active") != "active":
+                return 403, {"error": "unauthorized", "message": "creator is not active"}
+            if not self.store.get_agent(creator):
+                self.store.register_agent(self.registry.agents[creator])
+            if not task.get("action"):
+                return 400, {"error": "invalid_input", "message": "task.action is required"}
+            if task.get("assigned_agent"):
+                assigned = self.registry.agents.get(task["assigned_agent"])
+                if not assigned or assigned.get("status", "active") != "active":
+                    return 400, {"error": "invalid_input", "message": "assigned_agent is not active"}
+            task_id = task.get("id") or "task-" + uuid.uuid4().hex[:16]
+            if self.store.get_task(task_id):
+                return 409, {"error": "conflict", "message": "task id already exists"}
+            task.update({"id": task_id, "created_by": creator, "status": "published"})
+            with self.lock:
+                try:
+                    self.store.create_task(task)
+                except Exception as exc:
+                    return 409, {"error": "conflict", "message": str(exc)}
+            return 201, {"task": task}
+
+        if path == "/v1/tasks" and method == "GET":
+            status = query.get("status", [None])[0]
+            items = self.store.list_tasks(status=status)
+            return 200, {"tasks": items, "count": len(items)}
+
+        if path.startswith("/v1/tasks/") and method == "GET" and not (path.endswith("/history") or path.endswith("/tasks")):
+            task_id = path[len("/v1/tasks/"):]
+            task = self.store.get_task(task_id)
+            return (200, {"task": task}) if task else (404, {"error": "not_found"})
+
+        if path == "/v1/workers" and method == "POST":
+            worker = payload.get("worker", payload)
+            errors = validate_agent(worker)
+            if errors or not worker.get("capabilities") or (self.bus.require_signatures and not worker.get("public_key")):
+                return 400, {"error": "invalid_input", "details": errors or ["worker.capabilities and public_key required"]}
+            worker["worker"] = True
+            if self.bus.require_signatures and not self._verify_enrollment(worker, payload, headers):
+                return 401, {"error": "unauthorized", "message": "valid enrollment token and signed agent.register proof required"}
+            with self.lock:
+                try:
+                    self.registry.register(worker)
+                    self.store.register_agent(worker)
+                except ValueError as exc:
+                    return 409, {"error": "registration_rejected", "message": str(exc)}
+            return 201, {"worker": self._public_agent(worker)}
+
+        if path.startswith("/v1/workers/") and path.endswith("/heartbeat") and method == "POST":
+            worker_id = path[len("/v1/workers/"):-len("/heartbeat")]
+            if not self._authenticate_worker(worker_id, payload, "worker.heartbeat", ("task_id", "lease_seconds", "status", "detail")):
+                return 401, {"error": "unauthorized", "message": "valid worker signature required"}
+            worker = self.store.get_agent(worker_id)
+            if not worker or not worker.get("worker"):
+                return 403, {"error": "forbidden", "message": "registered worker required"}
+            task_id = payload.get("task_id")
+            if task_id and not self.store.get_task(task_id):
+                return 404, {"error": "not_found"}
+            try:
+                self.store.heartbeat(worker_id, task_id, int(payload.get("lease_seconds", 300)), payload.get("status", "running"), payload.get("detail"))
+            except PermissionError as exc:
+                return 403, {"error": "forbidden", "message": str(exc)}
+            except (ValueError, TypeError) as exc:
+                return 400, {"error": "invalid_input", "message": str(exc)}
+            return 200, {"worker_id": worker_id, "heartbeat": True}
+
+        if path == "/v1/tasks/claim" and method == "POST":
+            worker_id = payload.get("worker_id")
+            if not self._authenticate_worker(worker_id, payload, "worker.claim", ("action", "lease_seconds")):
+                return 401, {"error": "unauthorized", "message": "valid worker signature required"}
+            worker = self.store.get_agent(worker_id) if worker_id else None
+            if not worker or not worker.get("worker") or worker.get("status", "active") != "active":
+                return 403, {"error": "forbidden", "message": "registered worker required"}
+            self.store.recover_expired()
+            try:
+                task = self.store.claim_task(worker_id, payload.get("action"), int(payload.get("lease_seconds", 300)))
+            except (ValueError, TypeError) as exc:
+                return 400, {"error": "invalid_input", "message": str(exc)}
+            return (200, {"task": task}) if task else (204, {})
+
+        if path.startswith("/v1/tasks/") and path.endswith("/history") and method == "GET":
+            task_id = path[len("/v1/tasks/"):-len("/history")]
+            if not self.store.get_task(task_id):
+                return 404, {"error": "not_found"}
+            return 200, {"task_id": task_id, "events": self.store.history(task_id)}
+
+        if path.startswith("/v1/agents/") and path.endswith("/tasks") and method == "GET":
+            agent_id = path[len("/v1/agents/"):-len("/tasks")]
+            return 200, {"agent_id": agent_id, "tasks": self.store.agent_history(agent_id)}
+
+        if path.startswith("/v1/tasks/") and path.endswith("/complete") and method == "POST":
+            task_id = path[len("/v1/tasks/"):-len("/complete")]
+            if not self._authenticate_worker(payload.get("worker_id"), payload, "worker.complete", ("task_id", "result")) or payload.get("task_id") != task_id:
+                return 401, {"error": "unauthorized", "message": "valid worker signature required"}
+            try:
+                task = self.store.finish_task(task_id, payload.get("worker_id"), result=payload.get("result"))
+            except KeyError:
+                return 404, {"error": "not_found"}
+            except PermissionError as exc:
+                return 403, {"error": "forbidden", "message": str(exc)}
+            return 200, {"task": task}
+
+        if path.startswith("/v1/tasks/") and path.endswith("/fail") and method == "POST":
+            task_id = path[len("/v1/tasks/"):-len("/fail")]
+            if not self._authenticate_worker(payload.get("worker_id"), payload, "worker.fail", ("task_id", "error")) or payload.get("task_id") != task_id:
+                return 401, {"error": "unauthorized", "message": "valid worker signature required"}
+            try:
+                task = self.store.finish_task(task_id, payload.get("worker_id"), error=payload.get("error") or {"code": "internal_error", "message": "worker failure"})
+            except KeyError:
+                return 404, {"error": "not_found"}
+            except PermissionError as exc:
+                return 403, {"error": "forbidden", "message": str(exc)}
+            return 200, {"task": task}
+
+        if path.startswith("/v1/tasks/") and path.endswith("/cancel") and method == "POST":
+            task_id = path[len("/v1/tasks/"):-len("/cancel")]
+            task = self.store.get_task(task_id)
+            if not task: return 404, {"error": "not_found"}
+            actor = payload.get("actor")
+            if self.bus.require_signatures and not self._authenticate_worker(actor, payload, "task.cancel", ("task_id", "actor"), require_worker=False):
+                return 401, {"error": "unauthorized", "message": "valid actor signature required"}
+            if actor not in (task.get("created_by"), task.get("assigned_worker")):
+                return 403, {"error": "forbidden"}
+            try:
+                task = self.store.cancel_task(task_id, payload.get("actor"))
+            except KeyError:
+                return 404, {"error": "not_found"}
+            except PermissionError as exc:
+                return 403, {"error": "forbidden", "message": str(exc)}
+            except ValueError as exc:
+                return 409, {"error": "conflict", "message": str(exc)}
+            return 200, {"task": task}
+
+        if path == "/v1/messages" and method == "POST":
+            msg = payload.get("message", payload)
+            errors = validate(msg)
+            if errors:
+                return 400, {"error": "invalid_input", "details": errors}
+            sender = self.registry.agents.get(msg.get("from"))
+            if not sender or sender.get("status", "active") != "active":
+                return 401, {"error": "unauthorized", "message": "sender is not active"}
+            recipient = self.registry.agents.get(msg.get("to"))
+            if not recipient or recipient.get("status", "active") != "active":
+                return 404, {"error": "not_found", "message": "recipient is not active"}
+            if msg.get("to") not in self.bus.handlers:
+                return 503, {"error": "busy", "message": "recipient has no connected handler"}
+            try:
+                result = self.bus.send(msg)
+                self.store.record_message(msg)
+            except ValueError as exc:
+                reason = str(exc)
+                code = "unauthorized" if "unauthorized" in reason else (
+                    "replay_detected" if "replay_detected" in reason else "invalid_input")
+                return 401 if code == "unauthorized" else 400, {"error": code, "message": reason}
+            return 202, {"accepted": True, "result": result}
+
+        return 404, {"error": "not_found", "message": "route not found"}
+
+    @staticmethod
+    def _public_agent(agent):
+        # Never expose private credentials or internal runtime state.
+        return {k: v for k, v in agent.items()
+                if k not in ("private_key", "secret", "token")}
+
+
+def make_handler(app):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "VELORA-VAP/1.1"
+
+        def _write(self, status, body):
+            raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            status, body = app.dispatch("GET", parsed.path, parse_qs(parsed.query), {})
+            self._write(status, body)
+
+        def do_POST(self):
+            parsed = urlparse(self.path)
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self._write(400, {"error": "invalid_input"})
+            if length <= 0 or length > 1_048_576:
+                return self._write(413, {"error": "payload_too_large_or_empty"})
+            try:
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON body must be an object")
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+                return self._write(400, {"error": "invalid_json", "message": str(exc)})
+            status, body = app.dispatch("POST", parsed.path, parse_qs(parsed.query), payload,
+                                        {"Authorization": self.headers.get("Authorization", "")})
+            self._write(status, body)
+
+        def log_message(self, fmt, *args):
+            # Avoid writing request bodies or sensitive values to logs.
+            super().log_message(fmt, *args)
+
+    return Handler
+
+
+def create_server(host="127.0.0.1", port=8787, app=None):
+    application = app or VAPApplication()
+    return ThreadingHTTPServer((host, int(port)), make_handler(application))
+
+
+if __name__ == "__main__":
+    host = os.getenv("VELORA_HOST", "127.0.0.1")
+    port = int(os.getenv("VELORA_PORT", "8787"))
+    db_path = os.getenv("VELORA_DB_PATH", "data/velora.sqlite3")
+    require_signatures = os.getenv("VELORA_REQUIRE_SIGNATURES", "0") == "1"
+    try:
+        public_bind = not (host == "localhost" or __import__("ipaddress").ip_address(host).is_loopback)
+    except ValueError:
+        public_bind = host != "localhost"
+    if public_bind:
+        if not require_signatures:
+            raise SystemExit("Refusing public bind: set VELORA_REQUIRE_SIGNATURES=1")
+        if not os.getenv("VELORA_ENROLLMENT_TOKEN"):
+            raise SystemExit("Refusing public bind: VELORA_ENROLLMENT_TOKEN is required")
+        if db_path == ":memory:":
+            raise SystemExit("Refusing public bind: persistent VELORA_DB_PATH is required")
+        if os.getenv("VELORA_PUBLIC_TLS_TERMINATED") != "1":
+            raise SystemExit("Refusing public bind: terminate TLS at a trusted reverse proxy and set VELORA_PUBLIC_TLS_TERMINATED=1")
+    app = VAPApplication(require_signatures=require_signatures, db_path=db_path)
+    server = create_server(host, port, app)
+    print(f"VELORA VAP REST listening on http://{host}:{port}")
+    print(f"Ed25519 enforcement: {'ON' if app.bus.require_signatures else 'OFF'}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

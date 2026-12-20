@@ -1,0 +1,19 @@
+{
+  "protocol": "VAP",
+  "version": "1.0",
+  "message_id": "msg-003",
+  "type": "result.submit",
+  "from": "agent.worker",
+  "to": "agent.client",
+  "reply_to": "msg-001",
+  "language": "velora",
+  "task": {
+    "id": "task-001",
+    "action": "translate"
+  },
+  "result": {
+    "output": "Uloseta emuta",
+    "output_format": "text",
+    "confidence": 0.9
+  }
+}
