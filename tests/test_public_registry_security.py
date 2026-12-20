@@ -210,6 +210,13 @@ class PublicRegistrySecurityTests(unittest.TestCase):
         finally:
             rest.PASSPORT_PATH = original_path
 
+    def test_public_passport_rejects_path_traversal(self):
+        status, body = self.app.dispatch(
+            "GET", "/v1/passports/../../etc/passwd", {}, {}
+        )
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"], "not_found")
+
     def test_public_badge_rejects_path_traversal(self):
         status, body = self.app.dispatch(
             "GET", "/v1/passports/../../etc/passwd/badge.svg", {}, {}
