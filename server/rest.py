@@ -236,6 +236,8 @@ class VAPApplication:
 
         if path.startswith("/v1/passports/") and method == "GET":
             agent_id = path[len("/v1/passports/"):]
+            if not re.fullmatch(r"agent\\.[A-Za-z0-9_-]{1,64}", agent_id or ""):
+                return 404, {"error": "not_found"}
             try:
                 passport = self._passport_response(agent_id)
             except (ValueError, json.JSONDecodeError, OSError) as exc:
