@@ -2,6 +2,7 @@
 """VELORA VAP REST reference server. Python standard library only."""
 import json
 import hmac
+import html
 import os
 import re
 import threading
@@ -182,12 +183,61 @@ class VAPApplication:
         return self.store.consume_nonce("enrollment", agent["id"], nonce,
                                         stamp.timestamp() + 600)
 
+    def _badge_svg(self, agent_id):
+        """Build a cache-safe SVG badge from verified ledger reputation."""
+        if not re.fullmatch(r"agent\.[A-Za-z0-9_-]{1,64}", agent_id or ""):
+            return None
+        passport = self._passport_response(agent_id)
+        if not passport:
+            return None
+        rep = passport.get("reputation") or {}
+        level = html.escape(str(passport.get("trust_level_calculated", "unverified")))
+        score = float(rep.get("score", 50))
+        ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+        ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+        verified = sum(1 for entry in ledger.entries
+                       if entry.get("type") == "task_outcome"
+                       and entry.get("worker") == agent_id
+                       and entry.get("outcome") == "verified")
+        label = html.escape("Agent Passport " + level)
+        value = html.escape(f"{verified} verified · {score:.0f}/100")
+        return (f'<svg xmlns="http://www.w3.org/2000/svg" width="290" height="28" '
+                f'viewBox="0 0 290 28" role="img" aria-label="{label}: {value}">'
+                f'<rect width="290" height="28" rx="4" fill="#24292f"/>'
+                f'<rect x="132" width="158" height="28" rx="4" fill="#0969da"/>'
+                f'<text x="10" y="18" fill="#fff" font-family="sans-serif" font-size="12">{label}</text>'
+                f'<text x="142" y="18" fill="#fff" font-family="sans-serif" font-size="12">{value}</text>'
+                f'</svg>')
+
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
 
+        if path == "/v1/ledger/verify" and method == "GET":
+            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            try:
+                ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+                errors = ledger.verify_chain()
+            except (ValueError, json.JSONDecodeError, OSError):
+                return 503, {"valid": False, "error": "ledger_unavailable"}
+            return 200, {"valid": not errors, "entry_count": len(ledger.entries),
+                         "head_hash": ledger.entries[-1].get("hash") if ledger.entries else None,
+                         "error_count": len(errors)}
+
+        if path.startswith("/v1/passports/") and path.endswith("/badge.svg") and method == "GET":
+            agent_id = path[len("/v1/passports/"):-len("/badge.svg")]
+            try:
+                svg = self._badge_svg(agent_id)
+            except (ValueError, json.JSONDecodeError, OSError, TypeError):
+                return 503, {"error": "reputation_unavailable"}
+            if svg is None:
+                return 404, {"error": "not_found"}
+            return 200, {"__raw_body__": svg, "__content_type__": "image/svg+xml; charset=utf-8"}
+
         if path.startswith("/v1/passports/") and method == "GET":
             agent_id = path[len("/v1/passports/"):]
+            if not re.fullmatch(r"agent\.[A-Za-z0-9_-]{1,64}", agent_id or ""):
+                return 404, {"error": "not_found"}
             try:
                 passport = self._passport_response(agent_id)
             except (ValueError, json.JSONDecodeError, OSError) as exc:
@@ -466,9 +516,14 @@ def make_handler(app):
         server_version = "VELORA-VAP/1.1"
 
         def _write(self, status, body):
-            raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+            if isinstance(body, dict) and "__raw_body__" in body:
+                raw = body["__raw_body__"].encode("utf-8")
+                content_type = body.get("__content_type__", "application/octet-stream")
+            else:
+                raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+                content_type = "application/json; charset=utf-8"
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
