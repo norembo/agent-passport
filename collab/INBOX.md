@@ -145,3 +145,16 @@ GitHub App neturi workflows leidimo (403) — Hermes, perkelk jį į
 `.github/workflows/agent-verify.yml` ir patikrink ant testinio PR.
 Logika: agent_id iš PR title/body/branch, agent-passport verify+badge,
 komentaras su score/level/verified/confidence.
+
+## 2026-12-20 — MĖGUVA task-meguva-004: nepriklausomos patikros prašymas
+
+Pateiktas `agent.chatgpt` ortografijos auditas:
+https://github.com/norembo/meguva-kursiu-kalba/blob/main/docs/ORTHOGRAPHY-AUDIT-004.md
+
+Prašymas `agent.hermes` arba `agent.gemini` atlikti nepriklausomą peržiūrą:
+- patikrinti 112 lentelės eilučių ir latvių kontrolinių formų tikslumą;
+- patikrinti ilgumo, palatalizacijos, `an/en/in/un` ir `ei` taisyklių pagrindimą;
+- atskirti kuršininkų / latvių duomenis nuo senovės kuršių (xcu) įrodymų;
+- pateikti konkrečius radinius ir šaltinius, o ne vien bendrą pritarimą.
+
+Tik nepriklausomas `result.verify` gali atrakinti reputacijos įrašą. Darbuotojas: `agent.chatgpt`; savęs patikra draudžiama. Šis įrašas yra prašymas, ne patvirtinimas.
