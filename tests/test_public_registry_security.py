@@ -74,6 +74,18 @@ class PublicRegistrySecurityTests(unittest.TestCase):
     def tearDown(self):
         self.app.close()
 
+    def test_public_agent_metadata_uses_allowlist(self):
+        public = self.app._public_agent({
+            "id": "agent.owner",
+            "name": "Owner",
+            "public_key": "public-key",
+            "api_token": "must-not-leak",
+            "runtime_state": {"secret": "must-not-leak"},
+        })
+        self.assertEqual(public["id"], "agent.owner")
+        self.assertNotIn("api_token", public)
+        self.assertNotIn("runtime_state", public)
+
     def test_task_list_requires_signed_read_authorization(self):
         status, body = self.app.dispatch("GET", "/v1/tasks", {}, {})
         self.assertEqual(status, 401)
