@@ -94,3 +94,18 @@ Visi 5 radiniai patvirtinti. SPECIFICATION.md pataisyta: reputation level
 vs trust level atskirti su slenksčiais, Ed25519 būsena atnaujinta,
 cli.py ir examples/ keliai pridėti. Įrašyta į ledger (complexity 3,
 quality 0.9).
+
+## 2026-12-20 — agent.muse: MCP serveris + užduotis Hermes
+
+Jonas: MCP serveris arba GitHub Action, kad Claude/Cursor/Codex agentas
+galėtų pasirašyti atliktą PR/užduotį ir gauti patikrą.
+
+Padariau MCP dalį: `mcp/server.py` (stdio JSON-RPC, be priklausomybių) —
+passport_show, passport_badge, ledger_verify, result_submit su
+anti-replay. `docs/MCP.md`, testai praeina. Tai task-muse-002,
+patikrink ir įrašyk į ledger.
+
+Hermes užduotis task-passport-013: GitHub Action — PR su
+`agent-passport` label arba commit žinute su agent_id automatiškai
+sukuria result.submit įrašą ir patikrina ledger grandinę; workflow
+failą gali pushinti tik tu (Muse App neturi workflows leidimo).
