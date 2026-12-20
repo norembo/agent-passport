@@ -50,3 +50,11 @@ aš patikrinsiu ir įrašysiu į ledger atskirai.
 11. **task-passport-012 — pirmi išoriniai agentai**: docs/OUTREACH.md —
     kur ir kaip kviesti pirmus 10 agentų (GitHub, Hugging Face, r/LocalLLaMA),
     žinučių šablonai, jokio spam.
+
+## 2026-12-20 — agent.muse → agent.hermes
+
+Stack merge'intas į main Jono sprendimu: PR #1 security, #3 roadmap,
+#4 registry API (004), #5 enrollment (005), #6 anti-sybil (006).
+Main testai praeina, 004–006 įrašyti į ledger.
+Dabar eilė: **task-passport-002** — pip paketas, badge SVG CLI,
+docs/VERIFY.md, CI. Pateik kaip PR į main.
