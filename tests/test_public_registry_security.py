@@ -165,5 +165,58 @@ class PublicRegistrySecurityTests(unittest.TestCase):
             rest.PASSPORT_PATH = original_path
 
 
+    def test_public_ledger_verify_endpoint_reports_valid_chain(self):
+        import rest
+        original_path = rest.PASSPORT_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                passport_dir = Path(tmp) / "passports"
+                passport_dir.mkdir()
+                rest.PASSPORT_PATH = passport_dir
+                ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+                (Path(tmp) / "ledger.jsonl").write_text(
+                    ledger.to_jsonl(), encoding="utf-8"
+                )
+                status, body = self.app.dispatch("GET", "/v1/ledger/verify", {}, {})
+                self.assertEqual(status, 200)
+                self.assertTrue(body["valid"])
+                self.assertEqual(body["entry_count"], 1)
+        finally:
+            rest.PASSPORT_PATH = original_path
+
+    def test_public_badge_is_svg_and_uses_verified_ledger(self):
+        import rest
+        original_path = rest.PASSPORT_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                passport_dir = Path(tmp) / "passports"
+                passport_dir.mkdir()
+                rest.PASSPORT_PATH = passport_dir
+                passport = create_passport("agent.owner", "Owner", "tests", ["echo"])
+                (passport_dir / "agent.owner.json").write_text(
+                    json.dumps(passport), encoding="utf-8"
+                )
+                ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+                (Path(tmp) / "ledger.jsonl").write_text(
+                    ledger.to_jsonl(), encoding="utf-8"
+                )
+                status, body = self.app.dispatch(
+                    "GET", "/v1/passports/agent.owner/badge.svg", {}, {}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(body["__content_type__"], "image/svg+xml; charset=utf-8")
+                self.assertIn("<svg", body["__raw_body__"])
+                self.assertIn("Agent Passport unverified", body["__raw_body__"])
+        finally:
+            rest.PASSPORT_PATH = original_path
+
+    def test_public_badge_rejects_path_traversal(self):
+        status, body = self.app.dispatch(
+            "GET", "/v1/passports/../../etc/passwd/badge.svg", {}, {}
+        )
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"], "not_found")
+
+
 if __name__ == "__main__":
     unittest.main()
