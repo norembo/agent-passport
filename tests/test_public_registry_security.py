@@ -135,7 +135,7 @@ class PublicRegistrySecurityTests(unittest.TestCase):
                 entry["evidence"] = {"note": "tampered"}
                 ledger_path = Path(tmp) / "ledger.jsonl"
                 ledger_path.write_text(
-                    ledger.to_jsonl() + json.dumps(entry) + "\\n", encoding="utf-8"
+                    ledger.to_jsonl() + json.dumps(entry) + "\n", encoding="utf-8"
                 )
                 status, body = self.app.dispatch(
                     "GET", "/v1/passports/agent.owner", {}, {}
