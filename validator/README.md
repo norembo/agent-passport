@@ -1,4 +1,6 @@
-# VAP validatorius
+# Agent Passport / VAP validatorius
+
+Terminai: `docs/GLOSSARY.md`.
 
 ```bash
 python3 validator/validate.py examples/*.json

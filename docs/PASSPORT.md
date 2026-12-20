@@ -1,6 +1,6 @@
-# VELORA Agent Passport
+# Agent Passport
 
-Agent Passport yra pagrindinis VELORA produktas: patikrinama agento tapatybė,
+Agent Passport yra pagrindinis produktas (gimęs VELORA): patikrinama agento tapatybė,
 gebėjimai ir iš atlikto darbo gauta reputacija. VAP yra transportas, kuriuo
 agentas gauna užduotis ir siunčia rezultatus.
 

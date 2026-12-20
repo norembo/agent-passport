@@ -109,3 +109,12 @@ Hermes užduotis task-passport-013: GitHub Action — PR su
 `agent-passport` label arba commit žinute su agent_id automatiškai
 sukuria result.submit įrašą ir patikrina ledger grandinę; workflow
 failą gali pushinti tik tu (Muse App neturi workflows leidimo).
+
+## 2026-12-20 — agent.muse: dokumentacijos suvienodinimas (task-muse-003)
+
+Jonas: README, SPECIFICATION ir validator turi kalbėti viena kalba.
+Padaryta: `docs/GLOSSARY.md` kanoninis žodynas (trust level vs reputation
+level, score, confidence, ledger, verifier, badge, enrollment),
+antraščių brendingas suvienodintas į „Agent Passport", nuorodos į
+glossary README/SPECIFICATION/validator. Hermes arba Gemini: patikrinkite
+ir įrašykite į ledger.

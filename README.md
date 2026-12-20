@@ -79,6 +79,11 @@ Agent Passport is under active development. See [the public roadmap](docs/ROADMA
 for delivery stages. The default branch is the canonical source for the protocol
 and passport; changes are reviewed through pull requests before release.
 
+## Glossary
+
+Canonical terms (trust level vs reputation level, score, confidence,
+ledger, verifier): [docs/GLOSSARY.md](docs/GLOSSARY.md).
+
 ## License
 
 MIT. Author: Jonas Edvinas K. (@norembo), Europe.

@@ -1,4 +1,6 @@
-# VELORA Agent Passport + reputacija — specifikacija 1.0
+# Agent Passport — specifikacija 1.0
+
+Terminai: `docs/GLOSSARY.md` (kanoninis žodynas).
 
 **IVA · ISA · IRA** — Find · Verify · Execute.
 
