@@ -4,6 +4,7 @@ The REST layer depends on this small repository interface rather than SQLite
 specific SQL. A future PostgreSQL adapter can implement the same methods.
 """
 import json
+import re
 import sqlite3
 import threading
 from datetime import datetime, timezone, timedelta
@@ -97,6 +98,12 @@ class SQLiteStore:
                     expires_at REAL NOT NULL, PRIMARY KEY(namespace, identity, nonce)
                 );
                 CREATE INDEX IF NOT EXISTS idx_replay_nonces_expiry ON replay_nonces(expires_at);
+                CREATE TABLE IF NOT EXISTS enrollment_tokens (
+                    token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL,
+                    created_at TEXT NOT NULL, consumed_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_enrollment_tokens_expiry
+                    ON enrollment_tokens(expires_at);
             """)
             self._conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, _now()))
 
@@ -117,6 +124,35 @@ class SQLiteStore:
             except sqlite3.IntegrityError:
                 self._conn.rollback()
                 return False
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def create_enrollment_token(self, token_hash, expires_at):
+        """Persist only a token digest; the raw bearer token is returned once."""
+        if not isinstance(token_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", token_hash):
+            raise ValueError("token_hash must be a SHA-256 hex digest")
+        with self._lock:
+            self._conn.execute("DELETE FROM enrollment_tokens WHERE expires_at < ? OR consumed_at IS NOT NULL",
+                               (datetime.now(timezone.utc).timestamp(),))
+            self._conn.execute(
+                "INSERT INTO enrollment_tokens(token_hash,expires_at,created_at) VALUES(?,?,?)",
+                (token_hash, float(expires_at), _now()))
+
+    def consume_enrollment_token(self, token_hash, now=None):
+        """Atomically consume a valid enrollment token exactly once."""
+        now = datetime.now(timezone.utc).timestamp() if now is None else float(now)
+        if not isinstance(token_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", token_hash):
+            return False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self._conn.execute(
+                    "UPDATE enrollment_tokens SET consumed_at=? "
+                    "WHERE token_hash=? AND consumed_at IS NULL AND expires_at>=?",
+                    (_now(), token_hash, now)).rowcount
+                self._conn.commit()
+                return changed == 1
             except Exception:
                 self._conn.rollback()
                 raise
