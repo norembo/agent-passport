@@ -34,7 +34,7 @@ class VAPApplication:
         for agent in self.store.list_agents():
             self.registry.register(agent)
         self.bus = Bus(self.registry, require_signatures=(
-            os.getenv("VELORA_REQUIRE_SIGNATURES", "0") == "1"
+            os.getenv("VELORA_REQUIRE_SIGNATURES", "1") == "1"
             if require_signatures is None else require_signatures))
         self.tasks = {}
         self.lock = threading.RLock()
@@ -526,7 +526,7 @@ if __name__ == "__main__":
     host = os.getenv("VELORA_HOST", "127.0.0.1")
     port = int(os.getenv("VELORA_PORT", "8787"))
     db_path = os.getenv("VELORA_DB_PATH", "data/velora.sqlite3")
-    require_signatures = os.getenv("VELORA_REQUIRE_SIGNATURES", "0") == "1"
+    require_signatures = os.getenv("VELORA_REQUIRE_SIGNATURES", "1") == "1"
     try:
         public_bind = not (host == "localhost" or __import__("ipaddress").ip_address(host).is_loopback)
     except ValueError:
