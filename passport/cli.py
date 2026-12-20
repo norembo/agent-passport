@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "passport"))
-from passport import Ledger, create_passport, promoted_trust_level, validate_passport
+from passport import Ledger, create_passport, promoted_trust_level, revoke_passport_key, rotate_passport_key, validate_passport
 from registry.badge import build as build_badge
 
 
@@ -64,6 +64,45 @@ def cmd_verify(args):
     if errors: raise SystemExit(1)
 
 
+def _ledger_append(event_type, agent_id, key_id, new_key_id=None, reason=None):
+    path = ROOT / "registry" / "ledger.jsonl"
+    ledger = Ledger.from_jsonl(path.read_text(encoding="utf-8")) if path.exists() else Ledger()
+    entry = ledger.append_key_event(event_type, agent_id, key_id, new_key_id, reason)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")
+    return entry
+
+
+def cmd_rotate(args):
+    passport = load(args.passport)
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    private = Ed25519PrivateKey.generate()
+    private_pem = private.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    public_pem = private.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    old_key_id = next((k["key_id"] for k in passport.get("key_history", [])
+                       if k.get("status") == "active"), "legacy")
+    rotate_passport_key(passport, args.key_id, public_pem)
+    Path(args.output).write_text(json.dumps(passport, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    key_path = Path(args.key_output)
+    key_path.write_bytes(private_pem); key_path.chmod(0o600)
+    entry = _ledger_append("key.rotate", passport["agent_id"], old_key_id, args.key_id, args.reason)
+    print(json.dumps({"rotated": passport["agent_id"], "old_key_id": old_key_id,
+                      "new_key_id": args.key_id, "ledger_index": entry["index"],
+                      "reputation_preserved": True}, indent=2))
+
+
+def cmd_revoke(args):
+    passport = load(args.passport)
+    revoke_passport_key(passport, args.key_id)
+    Path(args.output).write_text(json.dumps(passport, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    entry = _ledger_append("key.revoke", passport["agent_id"], args.key_id, None, args.reason)
+    print(json.dumps({"revoked": passport["agent_id"], "key_id": args.key_id,
+                      "ledger_index": entry["index"]}, indent=2))
+
+
 def cmd_badge(args):
     print(json.dumps(build_badge(args.agent_id), ensure_ascii=False, indent=2))
 
@@ -83,6 +122,8 @@ def main():
     show = sub.add_parser("show"); show.add_argument("passport"); show.set_defaults(func=cmd_show)
     verify = sub.add_parser("verify"); verify.add_argument("passport"); verify.set_defaults(func=cmd_verify)
     badge = sub.add_parser("badge"); badge.add_argument("agent_id"); badge.set_defaults(func=cmd_badge)
+    rotate = sub.add_parser("rotate"); rotate.add_argument("passport"); rotate.add_argument("--key-id", required=True); rotate.add_argument("--output", default="passport.json"); rotate.add_argument("--key-output", default="agent-key.pem"); rotate.add_argument("--reason", default=None); rotate.set_defaults(func=cmd_rotate)
+    revoke = sub.add_parser("revoke"); revoke.add_argument("passport"); revoke.add_argument("--key-id", required=True); revoke.add_argument("--output", default="passport.json"); revoke.add_argument("--reason", default=None); revoke.set_defaults(func=cmd_revoke)
     args = parser.parse_args(); args.func(args)
 
 

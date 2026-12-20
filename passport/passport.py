@@ -203,6 +203,26 @@ class Ledger:
         self.entries.append(entry)
         return entry
 
+    def append_key_event(self, event_type, agent_id, key_id, new_key_id=None,
+                         reason=None, timestamp=None):
+        """key.rotate / key.revoke įrašas ledger'yje. Reputacija lieka
+        pririšta prie agent_id, ne prie rakto — rotacija jos nenaikina.
+        Revoked rakto parašai po revoked_at nebegalioja naujiems veiksmams,
+        istoriniai įrašai lieka audituojami."""
+        if event_type not in ("key.rotate", "key.revoke"):
+            raise ValueError("event_type: key.rotate|key.revoke")
+        if not AGENT_ID_RE.fullmatch(agent_id or ""):
+            raise ValueError("agent_id formatas: agent.<vardas>")
+        if not key_id:
+            raise ValueError("key_id privalomas")
+        return self._append({
+            "type": event_type, "task_id": None, "worker": agent_id,
+            "verifier": None, "action": event_type, "outcome": None,
+            "complexity": None, "on_time": None, "quality": None,
+            "evidence": {"key_id": key_id, "new_key_id": new_key_id,
+                         "reason": reason},
+        }, timestamp)
+
     def append_outcome(self, task_id, worker, verifier, action, outcome,
                        complexity=1, on_time=None, quality=None,
                        evidence=None, timestamp=None):
