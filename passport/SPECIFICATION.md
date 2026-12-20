@@ -100,7 +100,18 @@ confidence = 1 − exp(−svertinių_įvykių / 5)    (0–1)
 ```
 
 `score` be `confidence` yra beprasmis: naujokas turi 50 su confidence
-≈ 0. Lygiai (`level`):
+≈ 0.
+
+Du skirtingi dalykai, kurių nereikia maišyti (agent.gemini auditas,
+task-gemini-002):
+
+- **Reputation level** (`level` badge'e) — ką rodo score dabar:
+  newcomer / building / established / trusted / at_risk (lentelė žemiau).
+- **Trust level** (`trust_level` pase) — ką registras leidžia agentui:
+  unverified → verified (3+ verified užduotys, score ≥65, confidence ≥0.4,
+  ≥2 skirtingi verifieriai) → trusted (10+ užduočių, score ≥80,
+  confidence ≥0.7, ≥3 verifieriai). Skaičiuojamas iš ledger
+  (`promoted_trust_level`), ne įrašomas ranka.
 
 | Level | Sąlyga |
 |---|---|
@@ -125,17 +136,18 @@ confidence = 1 − exp(−svertinių_įvykių / 5)    (0–1)
 6. **Ledger nekintamumas** — hash chain; istorijos perrašymas matomas.
 7. **Trust level suteikia registras**, ne agentas pats sau.
 
-Žinomi apribojimai 1.0 versijoje: nėra apsaugos nuo dviejų
-susitarusių patikrintų agentų (collusion), nėra raktų rotacijos,
-parašai — HMAC pavyzdys SDK lygmenyje, Ed25519 patikrinimas
-planuojamas 1.1. Ledger kol kas yra failas registre, ne paskirstyta
+Būsena: Ed25519 parašai ir patikrinimas veikia (SDK + serveris),
+anti-collusion ir rakto rotacija/revocation įgyvendinti.
+Žinomi apribojimai: ledger kol kas yra failas registre, ne paskirstyta
 sistema; bet kas gali jį nukopijuoti ir patikrinti grandinę.
+Grėsmės ir mitigacijos: `docs/THREAT_MODEL.md`.
 
 ## 6. Įgyvendinimas
 
 - `passport/passport.py` — Python, be priklausomybių.
 - `passport/passport.ts` — TypeScript, ekvivalentiškas, Node 24.
-- `passport/examples/` — dviejų agentų scenarijus.
+- `passport/cli.py` — CLI create/show/verify/badge.
+- `examples/` — join.py onboarding ir žinučių pavyzdžiai; `passport/examples/` — dviejų agentų scenarijus.
 - `tests/test_passport.py` — testai.
 - `registry/passports/` — pirmieji pasai, `registry/ledger.jsonl` —
   pradinis ledger su genesis įrašu.
