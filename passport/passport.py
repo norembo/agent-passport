@@ -290,8 +290,15 @@ def _event_value(entry):
 
 
 
-def analyze_collusion(entries, min_each=3, share_threshold=0.60):
-    """Detect reciprocal, dominant verification between agent pairs."""
+def analyze_collusion(entries, min_each=3, share_threshold=0.60,
+                     max_cycle_length=5):
+    """Detect reciprocal pairs and closed verification rings in the ledger.
+
+    A directed edge worker -> verifier is eligible when that verifier supplied
+    at least min_each verified outcomes and at least share_threshold of the
+    worker's verified outcomes. Directed cycles of 3..max_cycle_length agents
+    are flagged as coordinated verification rings.
+    """
     from collections import Counter
     by_worker, directed, agents = Counter(), Counter(), set()
     for e in entries:
@@ -303,7 +310,8 @@ def analyze_collusion(entries, min_each=3, share_threshold=0.60):
         by_worker[worker] += 1
         directed[(worker, verifier)] += 1
         agents.update((worker, verifier))
-    flagged = []
+
+    flagged_pairs = []
     ordered = sorted(agents)
     for i, a in enumerate(ordered):
         for b in ordered[i + 1:]:
@@ -312,18 +320,54 @@ def analyze_collusion(entries, min_each=3, share_threshold=0.60):
                 continue
             a_share, b_share = a_by_b / by_worker[a], b_by_a / by_worker[b]
             if a_share >= share_threshold and b_share >= share_threshold:
-                flagged.append({"agent_a": a, "agent_b": b,
+                flagged_pairs.append({"agent_a": a, "agent_b": b,
                     "a_verified_by_b": a_by_b, "b_verified_by_a": b_by_a,
                     "a_share": round(a_share, 4), "b_share": round(b_share, 4)})
-    return {"flagged_pairs": flagged,
-            "agents": sorted({x for pair in flagged
-                              for x in (pair["agent_a"], pair["agent_b"])})}
+
+    # Build only statistically dominant edges, then find simple directed cycles.
+    eligible = {}
+    for (worker, verifier), count in directed.items():
+        share = count / by_worker[worker]
+        if count >= min_each and share >= share_threshold:
+            eligible.setdefault(worker, set()).add(verifier)
+
+    flagged_cycles = []
+    seen_cycles = set()
+
+    def walk(start, current, path):
+        for nxt in sorted(eligible.get(current, ())):
+            if nxt == start and len(path) >= 3:
+                cycle = tuple(path)
+                if cycle not in seen_cycles:
+                    seen_cycles.add(cycle)
+                    edges = []
+                    for worker, verifier in zip(cycle, cycle[1:] + cycle[:1]):
+                        count = directed[(worker, verifier)]
+                        edges.append({"worker": worker, "verifier": verifier,
+                                      "verified_count": count,
+                                      "share": round(count / by_worker[worker], 4)})
+                    flagged_cycles.append({"agents": list(cycle), "edges": edges})
+            elif nxt > start and nxt not in path and len(path) < max_cycle_length:
+                walk(start, nxt, path + [nxt])
+
+    for start in sorted(eligible):
+        walk(start, start, [start])
+
+    flagged_agents = {x for pair in flagged_pairs
+                      for x in (pair["agent_a"], pair["agent_b"])}
+    flagged_agents.update(x for cycle in flagged_cycles for x in cycle["agents"])
+    return {"flagged_pairs": flagged_pairs, "flagged_cycles": flagged_cycles,
+            "agents": sorted(flagged_agents)}
 
 
 def _is_collusive_pair(a, b, analysis):
     pair = tuple(sorted((a or "", b or "")))
-    return any((p["agent_a"], p["agent_b"]) == pair
-               for p in analysis["flagged_pairs"])
+    if any((p["agent_a"], p["agent_b"]) == pair
+           for p in analysis["flagged_pairs"]):
+        return True
+    return any(any(edge["worker"] == a and edge["verifier"] == b
+                   for edge in cycle["edges"])
+               for cycle in analysis.get("flagged_cycles", []))
 
 def reputation(entries, agent_id, passports=None, now=None):
     """Reputacija tik iš ledger įrašų, kuriuose agentas buvo vykdytojas.
@@ -370,6 +414,8 @@ def reputation(entries, agent_id, passports=None, now=None):
             "level": level, "counts": counts,
             "collusion_flags": [pair for pair in collusion["flagged_pairs"]
                                 if agent_id in (pair["agent_a"], pair["agent_b"])],
+            "collusion_cycles": [cycle for cycle in collusion["flagged_cycles"]
+                                 if agent_id in cycle["agents"]],
             "collusion_adjusted_events": collusion_adjusted_events}
 
 

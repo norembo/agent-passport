@@ -1,6 +1,7 @@
 import copy, json, os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "passport"))
 from passport import (Ledger, create_passport, reputation,
+                      promoted_trust_level, analyze_collusion,
                       validate_passport)
 
 NOW = "2026-12-20T12:00:00Z"
@@ -139,6 +140,100 @@ class TestReputation(unittest.TestCase):
         ontime = reputation(ledger_with(["verified"]).entries,
                             "agent.muse", PASS, now=NOW)
         self.assertLess(late["score"], ontime["score"])
+
+
+class TestAntiSybil(unittest.TestCase):
+    def ring_ledger(self):
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        for worker, verifier in (
+            ("agent.ring_a", "agent.ring_b"),
+            ("agent.ring_b", "agent.ring_c"),
+            ("agent.ring_c", "agent.ring_a"),
+        ):
+            for i in range(3):
+                ledger.append_outcome(
+                    f"{worker}-{i}", worker, verifier, "review",
+                    "verified", timestamp=NOW,
+                )
+        return ledger
+
+    def test_detects_three_agent_verification_ring(self):
+        analysis = analyze_collusion(self.ring_ledger().entries)
+        self.assertEqual(len(analysis["flagged_cycles"]), 1)
+        cycle = analysis["flagged_cycles"][0]
+        self.assertEqual(set(cycle["agents"]),
+                         {"agent.ring_a", "agent.ring_b", "agent.ring_c"})
+        self.assertEqual(len(cycle["edges"]), 3)
+
+    def test_cycle_events_are_discounted_in_reputation(self):
+        ledger = self.ring_ledger()
+        rep = reputation(ledger.entries, "agent.ring_a", {}, now=NOW)
+        self.assertEqual(rep["collusion_adjusted_events"], 3)
+        self.assertEqual(len(rep["collusion_cycles"]), 1)
+        self.assertLess(rep["score"], 60)
+
+    def test_diverse_independent_verifiers_do_not_form_a_cycle(self):
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        for worker in ("agent.alpha", "agent.beta", "agent.gamma"):
+            for verifier in ("agent.judge1", "agent.judge2", "agent.judge3"):
+                for i in range(2):
+                    ledger.append_outcome(
+                        f"{worker}-{verifier}-{i}", worker, verifier,
+                        "review", "verified", timestamp=NOW,
+                    )
+        analysis = analyze_collusion(ledger.entries)
+        self.assertEqual(analysis["flagged_cycles"], [])
+        self.assertEqual(analysis["flagged_pairs"], [])
+
+    def test_one_verifier_cannot_promote_an_agent(self):
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        passports = {"agent.judge": {"trust_level": "trusted"}}
+        for i in range(6):
+            ledger.append_outcome(
+                f"single-{i}", "agent.candidate", "agent.judge",
+                "review", "verified", timestamp=NOW,
+            )
+        self.assertEqual(
+            promoted_trust_level(ledger.entries, "agent.candidate",
+                                 passports, now=NOW),
+            "unverified",
+        )
+
+    def test_two_distinct_verifiers_can_reach_verified_level(self):
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        passports = {
+            "agent.judge1": {"trust_level": "trusted"},
+            "agent.judge2": {"trust_level": "trusted"},
+        }
+        for i in range(6):
+            verifier = "agent.judge1" if i < 3 else "agent.judge2"
+            ledger.append_outcome(
+                f"diverse-{i}", "agent.candidate", verifier,
+                "review", "verified", timestamp=NOW,
+            )
+        self.assertEqual(
+            promoted_trust_level(ledger.entries, "agent.candidate",
+                                 passports, now=NOW),
+            "verified",
+        )
+
+    def test_trusted_level_requires_three_distinct_verifiers(self):
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        passports = {
+            f"agent.judge{i}": {"trust_level": "trusted"}
+            for i in (1, 2, 3)
+        }
+        for i in range(10):
+            verifier = f"agent.judge{1 if i < 4 else 2 if i < 7 else 3}"
+            ledger.append_outcome(
+                f"trusted-{i}", "agent.candidate", verifier,
+                "review", "verified", timestamp=NOW,
+            )
+        self.assertEqual(
+            promoted_trust_level(ledger.entries, "agent.candidate",
+                                 passports, now=NOW),
+            "trusted",
+        )
 
 
 if __name__ == "__main__":
