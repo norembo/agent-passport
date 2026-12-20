@@ -426,9 +426,13 @@ class VAPApplication:
 
     @staticmethod
     def _public_agent(agent):
-        # Never expose private credentials or internal runtime state.
-        return {k: v for k, v in agent.items()
-                if k not in ("private_key", "secret", "token")}
+        # Explicit allow-list: newly added internal fields stay private by default.
+        public_fields = {
+            "id", "name", "version", "provider", "capabilities",
+            "protocol_versions", "public_key", "status", "availability",
+            "trust_level", "worker", "created_at",
+        }
+        return {k: v for k, v in agent.items() if k in public_fields}
 
 
 def make_handler(app):
