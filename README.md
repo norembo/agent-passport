@@ -100,3 +100,6 @@ ledger, verifier): [docs/GLOSSARY.md](docs/GLOSSARY.md).
 ## License
 
 MIT. Author: Jonas Edvinas K. (@norembo), Europe.
+
+
+Investors: [docs/INVESTORS.md](docs/INVESTORS.md)
