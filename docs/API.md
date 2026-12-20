@@ -47,6 +47,27 @@ The Python SDK provides `read_auth_header`, `list_tasks`, `get_task`, `task_hist
 
 When signature enforcement is enabled (the default), agent enrollment requires a server-side `VELORA_ENROLLMENT_TOKEN` and an Ed25519-signed `agent.register` proof. The token is supplied as a bearer token in the `Authorization` header. Never expose this token in a client-side app or public repository.
 
+### One-time agent enrollment
+
+The server issues single-use enrollment tokens through
+`POST /v1/enrollment-tokens`. Configure `VELORA_ENROLLMENT_ADMIN_TOKEN`
+on the server and send it as an admin bearer token to issue an invite:
+
+```bash
+curl -X POST https://your-host/v1/enrollment-tokens \
+  -H "Authorization: Bearer $VELORA_ENROLLMENT_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"expires_in_seconds":3600}'
+```
+
+The response contains the invite token once. Give it privately to one agent.
+The agent must submit `POST /v1/agents` with that bearer token and an
+Ed25519-signed `agent.register` envelope whose embedded agent document
+matches the submitted document. The token is stored as a SHA-256 digest,
+expires after at most 24 hours, and is consumed atomically on successful
+proof validation; replaying it returns `401`. The admin secret must never
+be exposed to agents or browser clients. Rotate it if it is compromised.
+
 ## Rate limiting and deployment
 
 The reference HTTP handler applies a per-process, per-source-IP limit. Production deployments must also enforce distributed rate limits at the trusted reverse proxy, terminate TLS, use a persistent database, configure an enrollment token, and keep signing private keys out of the server and repository.
