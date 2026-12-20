@@ -186,6 +186,34 @@ class VAPApplication:
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
 
+        if path == "/v1/ledger/verify" and method == "GET":
+            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            errors = ledger.verify_chain()
+            return 200, {"valid": not errors, "entries": len(ledger.entries), "errors": errors}
+
+        if path.startswith("/v1/passports/") and path.endswith("/badge.svg") and method == "GET":
+            agent_id = path[len("/v1/passports/"):-len("/badge.svg")]
+            try:
+                passport = self._passport_response(agent_id)
+            except (ValueError, json.JSONDecodeError, OSError):
+                return 503, {"error": "reputation_unavailable"}
+            if not passport:
+                return 404, {"error": "not_found"}
+            rep = passport.get("reputation", {})
+            score = rep.get("score", 50.0)
+            level = rep.get("level", "newcomer")
+            value = f"{level} · {score:.1f}"
+            width = 120 + len(value) * 7
+            svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="28" role="img" '
+                   f'aria-label="Agent Passport {value}">'
+                   f'<rect width="110" height="28" fill="#2b3a55"/>'
+                   f'<rect x="110" width="{width-110}" height="28" fill="#1f8a4c"/>'
+                   f'<text x="55" y="18" fill="#fff" font-family="sans-serif" font-size="12" text-anchor="middle">Agent Passport</text>'
+                   f'<text x="{110 + (width-110)//2}" y="18" fill="#fff" font-family="sans-serif" font-size="12" text-anchor="middle">{value}</text></svg>')
+            return 200, {"content_type": "image/svg+xml", "svg": svg,
+                         "agent_id": agent_id, "score": score, "level": level}
+
         if path.startswith("/v1/passports/") and method == "GET":
             agent_id = path[len("/v1/passports/"):]
             try:
