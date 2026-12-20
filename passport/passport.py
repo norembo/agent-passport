@@ -411,3 +411,95 @@ def reputation(entries, agent_id, passports=None, now=None):
 def _parse_ts(ts):
     return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=timezone.utc)
+
+
+# ------------------------------------------------------- scoped reputation
+def scoped_reputation(entries, agent_id, passports=None, now=None):
+    """Reputation per capability scope. Ledger entries carry the scope in
+    evidence.capability (falls back to action). A documentation star does
+    not automatically get trusted rights for infrastructure changes:
+    gatekeeper checks should use the scope score, not the global one."""
+    scopes = {}
+    for e in entries:
+        if e.get("type") != "task_outcome" or e.get("worker") != agent_id:
+            continue
+        scope = (e.get("evidence") or {}).get("capability") or e.get("action") or "general"
+        scopes.setdefault(scope, []).append(e)
+    result = {}
+    for scope, scoped in scopes.items():
+        rep = reputation(scoped, agent_id, passports, now)
+        result[scope] = {"score": rep["score"], "confidence": rep["confidence"],
+                         "verified": rep["counts"]["verified"], "level": rep["level"]}
+    return result
+
+
+# ------------------------------------------------------- delegation tokens
+def issue_delegation(issuer, delegate, capability, task_id, expires_at,
+                     private_key_pem):
+    """Short-lived signed delegation: 'agent.A allows agent.B to do only
+    <capability> for <task_id> until <expires_at>'."""
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    token = {"type": "delegation", "issuer": issuer, "delegate": delegate,
+             "capability": capability, "task_id": task_id,
+             "expires_at": expires_at, "issued_at": _now()}
+    key = serialization.load_pem_private_key(private_key_pem, password=None)
+    token["signature"] = {"algorithm": "ed25519",
+                          "value": base64.b64encode(
+                              key.sign(canonical(token).encode())).decode()}
+    return token
+
+
+def verify_delegation(token, issuer_public_key_pem, capability=None,
+                      task_id=None, now=None):
+    import base64
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+    body = {k: v for k, v in token.items() if k != "signature"}
+    try:
+        serialization.load_pem_public_key(issuer_public_key_pem).verify(
+            base64.b64decode(token["signature"]["value"]),
+            canonical(body).encode())
+    except (InvalidSignature, KeyError, ValueError):
+        return {"valid": False, "reason": "bad signature"}
+    now_dt = _parse_ts(now) if now else datetime.now(timezone.utc)
+    if _parse_ts(token["expires_at"]) < now_dt:
+        return {"valid": False, "reason": "expired"}
+    if capability and token.get("capability") != capability:
+        return {"valid": False, "reason": "capability mismatch"}
+    if task_id and token.get("task_id") != task_id:
+        return {"valid": False, "reason": "task mismatch"}
+    return {"valid": True, "issuer": token["issuer"],
+            "delegate": token["delegate"], "capability": token["capability"]}
+
+
+# ------------------------------------------------------- verifier slashing
+def slash_verifier(ledger, original_entry, auditor, reason, timestamp=None):
+    """A higher-level audit overturns a verified outcome: the worker loses
+    the credit AND the careless verifier loses reputation (slashing).
+    Recorded as a new ledger entry; history is never rewritten."""
+    if original_entry.get("outcome") != "verified":
+        raise ValueError("only verified outcomes can be overturned")
+    return ledger._append({
+        "type": "task_outcome", "task_id": original_entry["task_id"] + ":audit",
+        "worker": original_entry["verifier"], "verifier": auditor,
+        "action": "verifier_slashing", "outcome": "verification_rejected",
+        "complexity": original_entry.get("complexity") or 1,
+        "on_time": None, "quality": 0.0,
+        "evidence": {"overturns": original_entry.get("entry_id"),
+                     "original_worker": original_entry.get("worker"),
+                     "reason": reason},
+    }, timestamp)
+
+
+# ------------------------------------------------------- selective disclosure
+def selective_disclosure(entries, agent_id, passports=None):
+    """Prove facts without revealing history: trust level and a verified
+    count bucket only — no clients, no task list."""
+    rep = reputation(entries, agent_id, passports)
+    trust = promoted_trust_level(entries, agent_id, passports)
+    count = rep["counts"]["verified"]
+    bucket = "10+" if count >= 10 else "5+" if count >= 5 else "1+" if count >= 1 else "0"
+    return {"agent_id": agent_id, "trust_level": trust,
+            "verified_tasks_bucket": bucket,
+            "claim": f"trust_level>={trust} and verified_tasks>={bucket}"}
