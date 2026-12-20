@@ -12,7 +12,7 @@ import time
 import uuid
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -261,7 +261,7 @@ class VAPApplication:
                 return 400, {"error": "invalid_input",
                              "message": "expires_in_seconds must be an integer from 60 to 86400"}
             token = secrets.token_urlsafe(32)
-            expires = datetime.now(timezone.utc) + __import__("datetime").timedelta(seconds=ttl)
+            expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
             expires_at = expires.replace(microsecond=0).isoformat().replace("+00:00", "Z")
             token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
             self.store.create_enrollment_token(token_hash, expires.timestamp())
