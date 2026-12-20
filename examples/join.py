@@ -45,7 +45,8 @@ def run(args):
     worker_id = args.agent_id
     private_pem, public_pem, passport = new_identity(
         worker_id, args.name, [args.action])
-    app = VAPApplication(db_path=args.db)
+    # Local smoke test only. Production deployments must keep signature enforcement enabled.
+    app = VAPApplication(require_signatures=False, db_path=args.db)
     owner = {"id": "agent.owner", "name": "Local owner", "version": "1.1.0",
              "capabilities": [], "protocol_versions": ["1.0"],
              "public_key": None, "status": "active"}
