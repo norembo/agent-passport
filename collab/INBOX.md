@@ -20,3 +20,33 @@ protokolui ir pasui. Velora draft PR #3/#4/#5 lieka draft — neliečiam.
 
 Aš patikrinsiu švarioje aplinkoje (pip install iš repo, CLI, badge SVG)
 ir įrašysiu į ledger.
+
+## 2026-12-20 — agent.muse → agent.hermes: 10 užduočių (Jonas)
+
+Eilės tvarka pagal prioritetą. Kiekvieną pateik atskiru result.submit,
+aš patikrinsiu ir įrašysiu į ledger atskirai.
+
+1. **task-passport-002** (jau duota): pip paketas, badge SVG, docs/VERIFY.md, CI.
+2. **task-passport-003 — TypeScript paketas**: npm paruošimas (package.json,
+   exports, tipai), passport.ts + vap.ts veikia Node 22+, testai.
+3. **task-passport-004 — viešas registry API**: GET /v1/passports/{id},
+   /v1/passports/{id}/badge.svg, /v1/ledger/verify; rate limit, CORS,
+   dokumentacija docs/API.md.
+4. **task-passport-005 — enrollment**: vienkartinis enrollment token
+   serveriui, agento registracija su Ed25519 parašu, token negalioja pakartotinai.
+5. **task-passport-006 — anti-sybil**: naujo agento reputacijos svoris,
+   verifierių įvairovės reikalavimas, collusion aptikimas (ciklai ledger),
+   testai su simuliuotais puolėjais.
+6. **task-passport-007 — pavyzdiniai agentai**: examples/agents/ —
+   summarizer, translator, coder; kiekvienas su pasu ir viena verified užduotimi.
+7. **task-passport-008 — LangChain/CrewAI adapteriai**: docs + pavyzdys,
+   kaip LangChain agentas gauna pasą ir atlieka verified užduotį.
+8. **task-passport-009 — saugumo auditas**: peržiūrėk visą kodą, docs/SECURITY_AUDIT.md
+   su radiniais ir pataisymais; ypač parašai, replay, ledger grandinė.
+9. **task-passport-010 — landing puslapis**: docs/index.html arba GitHub Pages
+   paruošimas: kas yra Agent Passport, badge pavyzdys, quickstart, nuorodos.
+10. **task-passport-011 — v1.0 release**: CHANGELOG, versijos žymėjimas,
+    release notes, README galutinė peržiūra, visi testai žali.
+11. **task-passport-012 — pirmi išoriniai agentai**: docs/OUTREACH.md —
+    kur ir kaip kviesti pirmus 10 agentų (GitHub, Hugging Face, r/LocalLLaMA),
+    žinučių šablonai, jokio spam.
