@@ -60,6 +60,9 @@ class VAPApplication:
                         "created_at": agent.get("created_at", ""), "endpoints": []}
         ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
         ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+        chain_errors = ledger.verify_chain()
+        if chain_errors:
+            raise ValueError("reputation ledger integrity check failed")
         passports = {}
         for item in PASSPORT_PATH.glob("*.json"):
             data = json.loads(item.read_text(encoding="utf-8")); passports[data["agent_id"]] = data
@@ -67,6 +70,52 @@ class VAPApplication:
         result["trust_level_calculated"] = promoted_trust_level(ledger.entries, agent_id, passports)
         result["reputation"] = reputation(ledger.entries, agent_id, passports)
         return result
+
+    def _authenticate_read(self, headers, resource, resource_id):
+        """Authenticate a signed read request from a registered active agent.
+
+        X-VELORA-Auth contains base64(JSON Ed25519 envelope). The signed
+        envelope binds the exact resource and resource ID to prevent replay
+        across endpoints or records.
+        """
+        import base64
+        import binascii
+        raw = (headers or {}).get("X-VELORA-Auth", "")
+        try:
+            envelope = json.loads(base64.b64decode(raw, validate=True).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, binascii.Error):
+            return None
+        if not isinstance(envelope, dict):
+            return None
+        agent_id = envelope.get("from")
+        agent = self.store.get_agent(agent_id) if isinstance(agent_id, str) else None
+        if not agent or agent.get("status", "active") != "active":
+            return None
+        if (envelope.get("protocol") != "VAP"
+                or envelope.get("type") != "resource.read"
+                or envelope.get("to") != "agent.velora"
+                or envelope.get("resource") != resource
+                or envelope.get("resource_id") != resource_id
+                or envelope.get("signature_algorithm") != "ed25519"
+                or not verify_ed25519(envelope, agent.get("public_key") or "")):
+            return None
+        try:
+            stamp = datetime.fromisoformat(envelope["timestamp"].replace("Z", "+00:00"))
+            age = abs((datetime.now(timezone.utc) - stamp).total_seconds())
+        except (KeyError, TypeError, ValueError):
+            return None
+        nonce = envelope.get("nonce")
+        if age > 300 or not isinstance(nonce, str) or not nonce or len(nonce) > 256:
+            return None
+        if not self.store.consume_nonce("resource.read", agent_id, nonce,
+                                        stamp.timestamp() + 600):
+            return None
+        return agent_id
+
+    def _task_read_allowed(self, headers, task, resource, resource_id):
+        agent_id = self._authenticate_read(headers, resource, resource_id)
+        return bool(agent_id and agent_id in (
+            task.get("created_by"), task.get("assigned_worker")))
 
     def _authenticate_worker(self, worker_id, payload, expected_type, bound_fields, require_worker=True):
         if not self.bus.require_signatures:
@@ -129,7 +178,11 @@ class VAPApplication:
 
         if path.startswith("/v1/passports/") and method == "GET":
             agent_id = path[len("/v1/passports/"):]
-            passport = self._passport_response(agent_id)
+            try:
+                passport = self._passport_response(agent_id)
+            except (ValueError, json.JSONDecodeError, OSError) as exc:
+                return 503, {"error": "reputation_unavailable",
+                             "message": "ledger integrity or registry data validation failed"}
             return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
 
         if path == "/v1/agents" and method == "POST":
@@ -205,14 +258,21 @@ class VAPApplication:
             return 201, {"task": task}
 
         if path == "/v1/tasks" and method == "GET":
+            agent_id = self._authenticate_read(headers, "tasks", "*")
+            if not agent_id:
+                return 401, {"error": "unauthorized", "message": "signed resource.read authorization required"}
             status = query.get("status", [None])[0]
-            items = self.store.list_tasks(status=status)
+            items = self.store.list_tasks(status=status, agent_id=agent_id)
             return 200, {"tasks": items, "count": len(items)}
 
         if path.startswith("/v1/tasks/") and method == "GET" and not (path.endswith("/history") or path.endswith("/tasks")):
             task_id = path[len("/v1/tasks/"):]
             task = self.store.get_task(task_id)
-            return (200, {"task": task}) if task else (404, {"error": "not_found"})
+            if not task:
+                return 404, {"error": "not_found"}
+            if not self._task_read_allowed(headers, task, "task", task_id):
+                return 403, {"error": "forbidden"}
+            return 200, {"task": task}
 
         if path == "/v1/workers" and method == "POST":
             worker = payload.get("worker", payload)
@@ -264,13 +324,20 @@ class VAPApplication:
 
         if path.startswith("/v1/tasks/") and path.endswith("/history") and method == "GET":
             task_id = path[len("/v1/tasks/"):-len("/history")]
-            if not self.store.get_task(task_id):
+            task = self.store.get_task(task_id)
+            if not task:
                 return 404, {"error": "not_found"}
+            if not self._task_read_allowed(headers, task, "task_history", task_id):
+                return 403, {"error": "forbidden"}
             return 200, {"task_id": task_id, "events": self.store.history(task_id)}
 
         if path.startswith("/v1/agents/") and path.endswith("/tasks") and method == "GET":
-            agent_id = path[len("/v1/agents/"):-len("/tasks")]
-            return 200, {"agent_id": agent_id, "tasks": self.store.agent_history(agent_id)}
+            requested_agent_id = path[len("/v1/agents/"):-len("/tasks")]
+            caller_id = self._authenticate_read(headers, "agent_tasks", requested_agent_id)
+            if not caller_id or caller_id != requested_agent_id:
+                return 403, {"error": "forbidden"}
+            return 200, {"agent_id": requested_agent_id,
+                         "tasks": self.store.agent_history(requested_agent_id)}
 
         if path.startswith("/v1/tasks/") and path.endswith("/complete") and method == "POST":
             task_id = path[len("/v1/tasks/"):-len("/complete")]
@@ -362,7 +429,8 @@ def make_handler(app):
 
         def do_GET(self):
             parsed = urlparse(self.path)
-            status, body = app.dispatch("GET", parsed.path, parse_qs(parsed.query), {})
+            headers = {"X-VELORA-Auth": self.headers.get("X-VELORA-Auth", "")}
+            status, body = app.dispatch("GET", parsed.path, parse_qs(parsed.query), {}, headers)
             self._write(status, body)
 
         def do_POST(self):
