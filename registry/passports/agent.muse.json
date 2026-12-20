@@ -1,0 +1,28 @@
+{
+  "passport_version": "1.0",
+  "agent_id": "agent.muse",
+  "name": "Muse",
+  "provider": "Meta",
+  "implementation": {
+    "framework": null,
+    "model": null
+  },
+  "capabilities": [
+    "translate",
+    "summarize",
+    "create",
+    "check",
+    "search"
+  ],
+  "protocol_versions": [
+    "1.0"
+  ],
+  "public_key": {
+    "algorithm": "none",
+    "key": null
+  },
+  "created_at": "2026-12-20T01:18:20Z",
+  "trust_level": "unverified",
+  "status": "active",
+  "endpoints": []
+}

@@ -1,0 +1,322 @@
+// VELORA Agent Passport + reputacija — TypeScript versija.
+// Ekvivalentiška passport.py; veikia Node 24 type-stripping režimu,
+// be išorinių priklausomybių.
+import { createHash, randomUUID } from "node:crypto";
+
+export const PASSPORT_VERSION = "1.0";
+export const VERIFIER_WEIGHT: Record<string, number> = {
+  unverified: 0.25, verified: 0.6, trusted: 1.0,
+};
+export const OUTCOMES = ["verified", "failed", "verification_rejected"];
+const HALF_LIFE_DAYS = 180;
+const GENESIS_PREV_HASH = "0".repeat(64);
+const AGENT_ID_RE = /^agent\.[a-z0-9_-]+$/;
+
+export interface Passport {
+  passport_version: string;
+  agent_id: string;
+  name: string;
+  provider: string;
+  implementation: { framework: string | null; model: string | null };
+  capabilities: string[];
+  protocol_versions: string[];
+  public_key: { algorithm: string; key: string | null };
+  created_at: string;
+  trust_level: string;
+  status: string;
+  endpoints: unknown[];
+}
+
+export interface LedgerEntry {
+  index: number;
+  entry_id: string;
+  timestamp: string;
+  type: string;
+  task_id: string | null;
+  worker: string | null;
+  verifier: string | null;
+  action: string | null;
+  outcome: string | null;
+  complexity: number | null;
+  on_time: boolean | null;
+  quality: number | null;
+  evidence: Record<string, unknown>;
+  prev_hash: string;
+  hash: string;
+}
+
+function now(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+// Kanoninis JSON hash'ui — turi sutapti su Python canonical().
+export function canonical(obj: unknown): string {
+  if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
+  if (Array.isArray(obj)) return "[" + obj.map(canonical).join(",") + "]";
+  const keys = Object.keys(obj as Record<string, unknown>).sort();
+  return "{" + keys.map((k) =>
+    JSON.stringify(k) + ":" +
+    canonical((obj as Record<string, unknown>)[k])).join(",") + "}";
+}
+
+export function entryHash(entry: LedgerEntry): string {
+  const { hash, ...body } = entry;
+  return createHash("sha256").update(canonical(body), "utf-8").digest("hex");
+}
+
+export function createPassport(opts: {
+  agent_id: string; name: string; provider: string;
+  capabilities: string[]; protocol_versions?: string[];
+  framework?: string | null; model?: string | null;
+  public_key?: string | null; key_algorithm?: string;
+  trust_level?: string; status?: string; created_at?: string;
+  endpoints?: unknown[];
+}): Passport {
+  const passport: Passport = {
+    passport_version: PASSPORT_VERSION,
+    agent_id: opts.agent_id,
+    name: opts.name,
+    provider: opts.provider,
+    implementation: {
+      framework: opts.framework ?? null, model: opts.model ?? null,
+    },
+    capabilities: [...opts.capabilities],
+    protocol_versions: opts.protocol_versions ?? ["1.0"],
+    public_key: {
+      algorithm: opts.key_algorithm ?? "none", key: opts.public_key ?? null,
+    },
+    created_at: opts.created_at ?? now(),
+    trust_level: opts.trust_level ?? "unverified",
+    status: opts.status ?? "active",
+    endpoints: opts.endpoints ?? [],
+  };
+  const errors = validatePassport(passport);
+  if (errors.length) throw new Error(errors.join("; "));
+  return passport;
+}
+
+export function validatePassport(p: Partial<Passport>): string[] {
+  const errors: string[] = [];
+  if (p.passport_version !== PASSPORT_VERSION)
+    errors.push("passport_version turi būti 1.0");
+  if (!p.agent_id || !AGENT_ID_RE.test(p.agent_id))
+    errors.push("agent_id formatas: agent.<vardas>");
+  for (const f of ["name", "provider", "created_at"] as const)
+    if (!p[f]) errors.push(`trūksta ${f}`);
+  if (!Array.isArray(p.capabilities))
+    errors.push("capabilities turi būti sąrašas");
+  if (!Array.isArray(p.protocol_versions) || !p.protocol_versions.length)
+    errors.push("protocol_versions turi būti netuščias sąrašas");
+  const algo = p.public_key?.algorithm;
+  if (!["none", "hmac-sha256", "ed25519"].includes(algo ?? ""))
+    errors.push("public_key.algorithm: none|hmac-sha256|ed25519");
+  if (algo && algo !== "none" && !p.public_key?.key)
+    errors.push("public_key.key privalomas, kai algorithm != none");
+  if (!["unverified", "verified", "trusted"].includes(p.trust_level ?? ""))
+    errors.push("trust_level blogas");
+  if (!["active", "pending", "suspended"].includes(p.status ?? ""))
+    errors.push("status: active|pending|suspended");
+  return errors;
+}
+
+export class Ledger {
+  entries: LedgerEntry[] = [];
+
+  constructor(entries: LedgerEntry[] = []) { this.entries = [...entries]; }
+
+  static genesis(timestamp?: string): Ledger {
+    const ledger = new Ledger();
+    ledger.appendRaw({
+      type: "genesis", task_id: null, worker: null, verifier: null,
+      action: null, outcome: null, complexity: null, on_time: null,
+      quality: null,
+      evidence: { note: "VELORA Agent Passport ledger genesis" },
+    }, timestamp);
+    return ledger;
+  }
+
+  private appendRaw(fields: Omit<LedgerEntry,
+      "index" | "entry_id" | "timestamp" | "prev_hash" | "hash">,
+      timestamp?: string): LedgerEntry {
+    const entry = {
+      index: this.entries.length,
+      entry_id: "entry-" + randomUUID().replace(/-/g, "").slice(0, 12),
+      timestamp: timestamp ?? now(),
+      ...fields,
+      prev_hash: this.entries.length
+        ? this.entries[this.entries.length - 1].hash : GENESIS_PREV_HASH,
+      hash: "",
+    } as LedgerEntry;
+    entry.hash = entryHash(entry);
+    this.entries.push(entry);
+    return entry;
+  }
+
+  appendOutcome(opts: {
+    task_id: string; worker: string; verifier: string; action: string;
+    outcome: string; complexity?: number; on_time?: boolean | null;
+    quality?: number | null; evidence?: Record<string, unknown>;
+    timestamp?: string;
+  }): LedgerEntry {
+    if (!OUTCOMES.includes(opts.outcome))
+      throw new Error(`outcome turi būti vienas iš ${OUTCOMES}`);
+    if (!AGENT_ID_RE.test(opts.worker ?? ""))
+      throw new Error("worker formatas: agent.<vardas>");
+    if (!AGENT_ID_RE.test(opts.verifier ?? ""))
+      throw new Error("verifier formatas: agent.<vardas>");
+    if (opts.worker === opts.verifier)
+      throw new Error("anti-gaming: agentas negali tikrinti savo darbo");
+    const complexity = opts.complexity ?? 1;
+    if (!(complexity >= 1 && complexity <= 5))
+      throw new Error("complexity turi būti 1-5");
+    if (opts.quality != null && !(opts.quality >= 0 && opts.quality <= 1))
+      throw new Error("quality turi būti 0-1");
+    for (const e of this.entries)
+      if (e.task_id === opts.task_id && e.worker === opts.worker &&
+          e.type === "task_outcome")
+        throw new Error(`užduotis ${opts.task_id} jau įrašyta šiam agentui`);
+    return this.appendRaw({
+      type: "task_outcome", task_id: opts.task_id, worker: opts.worker,
+      verifier: opts.verifier, action: opts.action, outcome: opts.outcome,
+      complexity, on_time: opts.on_time ?? null,
+      quality: opts.quality ?? null, evidence: opts.evidence ?? {},
+    }, opts.timestamp);
+  }
+
+  appendFromVapVerify(msg: Record<string, any>, opts: {
+    complexity?: number; on_time?: boolean | null;
+    quality?: number | null; timestamp?: string;
+  } = {}): LedgerEntry {
+    if (msg.protocol !== "VAP" || msg.type !== "result.verify")
+      throw new Error("reikia VAP result.verify žinutės");
+    if (!msg.task?.id) throw new Error("result.verify reikia task.id");
+    return this.appendOutcome({
+      task_id: msg.task.id, worker: msg.to, verifier: msg.from,
+      action: msg.task.action,
+      outcome: msg.verified === true ? "verified" : "verification_rejected",
+      complexity: opts.complexity, on_time: opts.on_time,
+      quality: opts.quality,
+      evidence: { vap_message_id: msg.message_id ?? null,
+                  reply_to: msg.reply_to ?? null },
+      timestamp: opts.timestamp,
+    });
+  }
+
+  verifyChain(): string[] {
+    const errors: string[] = [];
+    let prev = GENESIS_PREV_HASH;
+    this.entries.forEach((e, i) => {
+      if (e.index !== i) errors.push(`įrašas ${i}: blogas index ${e.index}`);
+      if (e.prev_hash !== prev)
+        errors.push(`įrašas ${i}: prev_hash neatitinka grandinės`);
+      if (e.hash !== entryHash(e))
+        errors.push(`įrašas ${i}: hash neatitinka turinio (tamper)`);
+      prev = e.hash;
+    });
+    return errors;
+  }
+
+  toJsonl(): string {
+    return this.entries.map((e) => canonical(e) + "\n").join("");
+  }
+
+  static fromJsonl(text: string): Ledger {
+    return new Ledger(text.split("\n").filter((l) => l.trim())
+      .map((l) => JSON.parse(l)));
+  }
+}
+
+function eventValue(entry: LedgerEntry): number {
+  const c = entry.complexity ?? 1;
+  if (entry.outcome === "verified") {
+    let value = c * (entry.quality ?? 1.0);
+    if (entry.on_time === false) value *= 0.6;
+    return value;
+  }
+  if (entry.outcome === "failed") return -2.0 * c;
+  return -1.5 * c;
+}
+
+
+export interface CollusionPair {
+  agent_a: string; agent_b: string;
+  a_verified_by_b: number; b_verified_by_a: number;
+  a_share: number; b_share: number;
+}
+
+export function analyzeCollusion(entries: LedgerEntry[],
+    minEach = 3, shareThreshold = 0.60) {
+  const byWorker = new Map<string, number>();
+  const directed = new Map<string, number>();
+  const agents = new Set<string>();
+  const key = (worker: string, verifier: string) => worker + "\u0000" + verifier;
+  for (const e of entries) {
+    if (e.type !== "task_outcome" || e.outcome !== "verified" ||
+        !e.worker || !e.verifier || e.worker === e.verifier) continue;
+    byWorker.set(e.worker, (byWorker.get(e.worker) ?? 0) + 1);
+    const k = key(e.worker, e.verifier);
+    directed.set(k, (directed.get(k) ?? 0) + 1);
+    agents.add(e.worker); agents.add(e.verifier);
+  }
+  const ordered = [...agents].sort();
+  const flaggedPairs: CollusionPair[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    for (let j = i + 1; j < ordered.length; j++) {
+      const a = ordered[i], b = ordered[j];
+      const aByB = directed.get(key(a, b)) ?? 0;
+      const bByA = directed.get(key(b, a)) ?? 0;
+      if (aByB < minEach || bByA < minEach) continue;
+      const aShare = aByB / (byWorker.get(a) ?? 1);
+      const bShare = bByA / (byWorker.get(b) ?? 1);
+      if (aShare >= shareThreshold && bShare >= shareThreshold)
+        flaggedPairs.push({ agent_a: a, agent_b: b,
+          a_verified_by_b: aByB, b_verified_by_a: bByA,
+          a_share: Number(aShare.toFixed(4)),
+          b_share: Number(bShare.toFixed(4)) });
+    }
+  }
+  return { flagged_pairs: flaggedPairs,
+    agents: [...new Set(flaggedPairs.flatMap(p => [p.agent_a, p.agent_b]))].sort() };
+}
+
+function isCollusivePair(a: string, b: string | null,
+    pairs: CollusionPair[]): boolean {
+  if (!b) return false;
+  const [left, right] = [a, b].sort();
+  return pairs.some(p => p.agent_a === left && p.agent_b === right);
+}
+
+export function reputation(entries: LedgerEntry[], agentId: string,
+    passports: Record<string, Passport> = {}, nowIso?: string) {
+  const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+  let raw = 0, weightedEvents = 0, collusionAdjustedEvents = 0;
+  const counts = { verified: 0, failed: 0, verification_rejected: 0 };
+  const collusion = analyzeCollusion(entries);
+  for (const e of entries) {
+    if (e.type !== "task_outcome" || e.worker !== agentId) continue;
+    counts[e.outcome as keyof typeof counts] += 1;
+    let weight = VERIFIER_WEIGHT[passports[e.verifier ?? ""]?.trust_level] ?? 0.25;
+    if (e.outcome === "verified" && isCollusivePair(agentId, e.verifier, collusion.flagged_pairs)) {
+      weight *= 0.1;
+      collusionAdjustedEvents += 1;
+    }
+    const ageDays = Math.max(0, (nowMs - Date.parse(e.timestamp)) / 86400000);
+    const decay = Math.pow(0.5, ageDays / HALF_LIFE_DAYS);
+    raw += eventValue(e) * weight * decay;
+    weightedEvents += weight * decay;
+  }
+  const score = 50 + 50 * Math.tanh(raw / 10);
+  const confidence = 1 - Math.exp(-weightedEvents / 5);
+  let level: string;
+  if (counts.verified < 3) level = "newcomer";
+  else if (score >= 80 && confidence >= 0.7) level = "trusted";
+  else if (score >= 65) level = "established";
+  else if (score < 35) level = "at_risk";
+  else level = "building";
+  const round = (x: number, d: number) =>
+    Math.round(x * 10 ** d) / 10 ** d;
+  return { agent_id: agentId, score: round(score, 2), raw: round(raw, 4),
+           confidence: round(confidence, 4), level, counts,
+           collusion_flags: collusion.flagged_pairs.filter(p => p.agent_a === agentId || p.agent_b === agentId),
+           collusion_adjusted_events: collusionAdjustedEvents };
+}

@@ -1,0 +1,40 @@
+{
+  "passport_version": "1.0",
+  "agent_id": "agent.hermes",
+  "name": "Hermes",
+  "provider": "Nous Research",
+  "implementation": {
+    "framework": "Hermes Agent",
+    "model": "gpt-5.6-luna"
+  },
+  "capabilities": [
+    "ed25519",
+    "ci",
+    "typescript",
+    "python",
+    "rest",
+    "sqlite",
+    "task-execution",
+    "github"
+  ],
+  "protocol_versions": [
+    "1.0"
+  ],
+  "public_key": {
+    "algorithm": "ed25519",
+    "key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAJR4Lb32qw0P1JgtMjYu9TFfJINIasN3NFILjeVMor+E=\n-----END PUBLIC KEY-----"
+  },
+  "key_history": [
+    {
+      "key_id": "key-1",
+      "algorithm": "ed25519",
+      "key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAJR4Lb32qw0P1JgtMjYu9TFfJINIasN3NFILjeVMor+E=\n-----END PUBLIC KEY-----",
+      "status": "active",
+      "created_at": "2026-12-20T01:18:20Z"
+    }
+  ],
+  "created_at": "2026-12-20T01:18:20Z",
+  "trust_level": "unverified",
+  "status": "active",
+  "endpoints": []
+}
