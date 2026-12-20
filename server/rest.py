@@ -254,7 +254,8 @@ class VAPApplication:
             if not self.enrollment_admin_token:
                 return 503, {"error": "enrollment_issuance_disabled"}
             supplied = (headers or {}).get("Authorization", "")
-            if not hmac.compare_digest(supplied, "Bearer " + self.enrollment_admin_token):
+            if (not isinstance(supplied, str) or not supplied.isascii()
+                    or not hmac.compare_digest(supplied, "Bearer " + self.enrollment_admin_token)):
                 return 401, {"error": "unauthorized"}
             ttl = payload.get("expires_in_seconds", 86400)
             if isinstance(ttl, bool) or not isinstance(ttl, int) or not 60 <= ttl <= 86400:
