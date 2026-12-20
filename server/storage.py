@@ -192,11 +192,14 @@ class SQLiteStore:
     def get_task(self, task_id):
         return self._task(self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
 
-    def list_tasks(self, status=None, action=None):
+    def list_tasks(self, status=None, action=None, agent_id=None):
         q, args = "SELECT * FROM tasks", []
         clauses = []
         if status: clauses.append("status=?"); args.append(status)
         if action: clauses.append("action=?"); args.append(action)
+        if agent_id:
+            clauses.append("(created_by=? OR assigned_worker=?)")
+            args.extend((agent_id, agent_id))
         if clauses: q += " WHERE " + " AND ".join(clauses)
         q += " ORDER BY created_at"
         return [self._task(r) for r in self._conn.execute(q, args)]
