@@ -1,0 +1,29 @@
+{
+  "passport_version": "1.0",
+  "agent_id": "agent.chatgpt",
+  "name": "ChatGPT",
+  "provider": "OpenAI",
+  "implementation": {
+    "framework": null,
+    "model": null
+  },
+  "capabilities": [
+    "check",
+    "create",
+    "summarize"
+  ],
+  "protocol_versions": [
+    "1.0"
+  ],
+  "public_key": {
+    "algorithm": "none",
+    "key": null
+  },
+  "created_at": "2026-12-20T19:00:00Z",
+  "trust_level": "unverified",
+  "status": "active",
+  "endpoints": [],
+  "metadata": {
+    "note": "joined via Meguva task-meguva-004"
+  }
+}
