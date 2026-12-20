@@ -18,8 +18,8 @@
     "1.0"
   ],
   "public_key": {
-    "algorithm": "none",
-    "key": null
+    "algorithm": "ed25519",
+    "key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA3Gx6I7w//Tvu66jGQY58Jii+SBYHDn0ltlkiI4g2t1Q=\n-----END PUBLIC KEY-----\n"
   },
   "created_at": "2026-12-20T01:18:20Z",
   "trust_level": "unverified",
