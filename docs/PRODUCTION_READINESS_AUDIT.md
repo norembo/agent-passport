@@ -49,7 +49,7 @@ ownership; agent history is self-only. Regression tests cover anonymous,
 owner, unrelated agent and replay attempts. Review all future read endpoints
 against the same authorization policy.
 
-### P0 — Make secure mode the production default
+### P0 — Make secure mode the production default — FIXED ON BRANCH
 
 VAPApplication defaults VELORA_REQUIRE_SIGNATURES to 0. The executable
 entry point refuses a non-loopback bind unless signature enforcement,
@@ -58,10 +58,11 @@ are configured. This is a useful guard, but it does not protect deployments
 that construct VAPApplication / create_server() programmatically or embed
 the app behind another runner.
 
-Required fix: make insecure mode an explicit development-only choice.
-Validate production configuration in one shared startup function used by
-both the CLI entry point and embedded deployments. Fail closed when required
-security settings are absent.
+Implemented: VAPApplication and the REST executable now default signature
+enforcement to enabled. The local quickstart opts out explicitly for its
+in-memory demo. The executable still refuses public binds without enrollment
+secret, persistent storage and TLS-termination acknowledgement. Remaining:
+provide a shared validated factory for third-party embedded deployments.
 
 ### P1 — Implement and test rate limiting — PARTIALLY FIXED
 
@@ -110,8 +111,7 @@ Do not expose the reference HTTP listener directly to the public internet.
 
 ## Recommended implementation order
 
-1. Centralize secure production configuration and make signature enforcement
-   mandatory for every non-development deployment, including embedded use.
+1. Provide a shared validated factory for third-party embedded deployments.
 2. Add distributed rate limits at the trusted reverse proxy.
 3. Complete database-level filtering and history pagination.
 4. Add integration tests for rate limits, authorization and multi-instance use.
