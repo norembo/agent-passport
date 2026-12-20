@@ -2,6 +2,8 @@
 """VELORA VAP REST reference server. Python standard library only."""
 import json
 import hmac
+import hashlib
+import secrets
 import html
 import os
 import re
@@ -10,7 +12,7 @@ import time
 import uuid
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -39,7 +41,7 @@ class VAPApplication:
             if require_signatures is None else require_signatures))
         self.tasks = {}
         self.lock = threading.RLock()
-        self.enrollment_token = os.getenv("VELORA_ENROLLMENT_TOKEN")
+        self.enrollment_admin_token = os.getenv("VELORA_ENROLLMENT_ADMIN_TOKEN")
 
     def close(self):
         self.store.close()
@@ -153,14 +155,14 @@ class VAPApplication:
                                         stamp.timestamp() + 600)
 
     def _verify_enrollment(self, agent, payload, headers):
-        """Require an out-of-band invite token and signed proof of key possession."""
+        """Consume a one-time invite token after signed proof of key possession."""
         if not self.bus.require_signatures:
             return True
-        if not self.enrollment_token:
-            return False
         supplied = (headers or {}).get("Authorization", "")
-        expected = "Bearer " + self.enrollment_token
-        if not hmac.compare_digest(supplied, expected):
+        if not isinstance(supplied, str) or not supplied.startswith("Bearer "):
+            return False
+        token = supplied[7:]
+        if not token or len(token) > 512:
             return False
         envelope = payload.get("message")
         if not isinstance(envelope, dict):
@@ -180,8 +182,11 @@ class VAPApplication:
         nonce = envelope.get("nonce")
         if age > 300 or not isinstance(nonce, str) or not nonce or len(nonce) > 256:
             return False
-        return self.store.consume_nonce("enrollment", agent["id"], nonce,
-                                        stamp.timestamp() + 600)
+        if not self.store.consume_nonce("enrollment", agent["id"], nonce,
+                                        stamp.timestamp() + 600):
+            return False
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        return self.store.consume_enrollment_token(token_hash)
 
     def _badge_svg(self, agent_id):
         """Build a cache-safe SVG badge from verified ledger reputation."""
@@ -244,6 +249,25 @@ class VAPApplication:
                 return 503, {"error": "reputation_unavailable",
                              "message": "ledger integrity or registry data validation failed"}
             return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
+
+        if path == "/v1/enrollment-tokens" and method == "POST":
+            if not self.enrollment_admin_token:
+                return 503, {"error": "enrollment_issuance_disabled"}
+            supplied = (headers or {}).get("Authorization", "")
+            if (not isinstance(supplied, str) or not supplied.isascii()
+                    or not hmac.compare_digest(supplied, "Bearer " + self.enrollment_admin_token)):
+                return 401, {"error": "unauthorized"}
+            ttl = payload.get("expires_in_seconds", 86400)
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or not 60 <= ttl <= 86400:
+                return 400, {"error": "invalid_input",
+                             "message": "expires_in_seconds must be an integer from 60 to 86400"}
+            token = secrets.token_urlsafe(32)
+            expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+            expires_at = expires.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            self.store.create_enrollment_token(token_hash, expires.timestamp())
+            return 201, {"token": token, "expires_at": expires_at,
+                         "single_use": True}
 
         if path == "/v1/agents" and method == "POST":
             agent = payload.get("agent", payload)
