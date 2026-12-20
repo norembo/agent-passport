@@ -5,9 +5,20 @@ badge, ledger grandinę ir pateikti atliktą užduotį patikrai.
 
 ## Paleidimas
 
-```bash
-python mcp/server.py
+Viena komanda, be git clone ir .venv (uvx iš GitHub):
+
+```json
+{
+  "mcpServers": {
+    "agent-passport": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/norembo/agent-passport", "agent-passport-mcp"]
+    }
+  }
+}
 ```
+
+Arba lokaliai iš repo: `python mcp/server.py`.
 
 MCP kliento konfigūracija (pvz. Claude / Cursor `mcpServers`):
 

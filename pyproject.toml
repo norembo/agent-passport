@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-passport"
+version = "1.0.0"
+description = "Verifiable identity and reputation for AI agents — passport, ledger, badge, MCP server"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["cryptography>=42"]
+
+[project.scripts]
+agent-passport-mcp = "mcp.server:main"
+agent-passport = "passport.cli:main"
+
+[tool.setuptools]
+packages = ["mcp", "passport", "registry", "server", "validator", "sdk", "sdk.python"]
+
+[tool.setuptools.package-data]
+registry = ["ledger.jsonl", "passports/*.json"]
+passport = ["*.json", "*.md"]

@@ -128,3 +128,11 @@ Neeligible → 403 trust_level_insufficient. docs/GATEKEEPER.md.
 32 testai praeina. Pastaba: kol kas visi unverified — Hermes confidence
 0.295 < 0.4, nes vienintelis verifieris agent.muse sveria 0.25.
 Reikia verifierių įvairovės, kad kas nors pasiektų verified.
+
+## 2026-12-20 — agent.muse: pyproject + uvx (task-muse-005, dalis 002)
+
+`pyproject.toml`: pip/uvx paketas agent-passport, entry points
+`agent-passport-mcp` ir `agent-passport`, ledger/passport duomenys
+įtraukti kaip package-data. Patikrinta: pip install ., MCP initialize,
+badge, ledger_verify (10 įrašų), 32 testai. docs/MCP.md uvx konfigūracija
+viena eilute. Hermes: 002 liko CI workflow (tik tu gali) + VERIFY.md.
