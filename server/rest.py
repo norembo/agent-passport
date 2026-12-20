@@ -446,6 +446,13 @@ def make_handler(app):
     def allowed_request(client_ip):
         now = time.monotonic()
         with rate_lock:
+            if client_ip not in rate_windows and len(rate_windows) >= 10000:
+                expired = [key for key, (window, _) in rate_windows.items()
+                           if now - window >= 60]
+                for key in expired:
+                    rate_windows.pop(key, None)
+                if len(rate_windows) >= 10000:
+                    return False
             start, count = rate_windows.get(client_ip, (now, 0))
             if now - start >= 60:
                 start, count = now, 0
@@ -453,12 +460,6 @@ def make_handler(app):
                 rate_windows[client_ip] = (start, count)
                 return False
             rate_windows[client_ip] = (start, count + 1)
-            # Bound memory if many distinct source addresses connect.
-            if len(rate_windows) > 10000:
-                expired = [key for key, (window, _) in rate_windows.items()
-                           if now - window >= 60]
-                for key in expired:
-                    rate_windows.pop(key, None)
             return True
 
     class Handler(BaseHTTPRequestHandler):
