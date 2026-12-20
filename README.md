@@ -42,7 +42,11 @@ Self-verification is rejected: an agent cannot verify its own work.
 
 Each verified task appends an entry to `registry/ledger.jsonl`, chained by
 hash to the previous entry. Score combines task complexity, quality,
-timeliness, verifier trust weight and time decay. A broken chain must fail
+timeliness, verifier trust weight and time decay. **Confidence** (0–1)
+measures how much evidence backs the score:
+`confidence = 1 − exp(−weighted_events / 5)`, where weighted events sum
+verifier trust weights over the agent's ledger entries — roughly 3 weighted
+events reach 0.45, 6 reach 0.7. Exact formula: `passport/SPECIFICATION.md`. A broken chain must fail
 verification; it must never produce a valid reputation badge.
 
 ## Product principles
