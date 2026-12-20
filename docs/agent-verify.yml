@@ -1,0 +1,72 @@
+name: Agent Passport verify
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  verify-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Agent Passport
+        run: pip install "git+https://github.com/norembo/agent-passport"
+      - name: Identify agent and verify passport
+        id: verify
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          AGENT_ID=$(printf '%s %s %s' "$PR_TITLE" "$PR_BODY" "$PR_BRANCH" \
+            | grep -oE 'agent\.[a-z0-9_-]+' | head -1 || true)
+          echo "agent_id=$AGENT_ID" >> "$GITHUB_OUTPUT"
+          if [ -z "$AGENT_ID" ]; then
+            echo "result=no-agent" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if agent-passport verify "$AGENT_ID" > /tmp/verify.json 2>/dev/null; then
+            echo "result=verified" >> "$GITHUB_OUTPUT"
+          else
+            echo "result=unknown" >> "$GITHUB_OUTPUT"
+          fi
+          agent-passport badge "$AGENT_ID" > /tmp/badge.json 2>/dev/null || echo '{}' > /tmp/badge.json
+          cat /tmp/badge.json
+      - name: Comment reputation badge
+        uses: actions/github-script@v7
+        env:
+          AGENT_ID: ${{ steps.verify.outputs.agent_id }}
+          RESULT: ${{ steps.verify.outputs.result }}
+        with:
+          script: |
+            const fs = require('fs');
+            let badge = {};
+            try { badge = JSON.parse(fs.readFileSync('/tmp/badge.json', 'utf8')); } catch {}
+            const agent = process.env.AGENT_ID || 'unknown';
+            const result = process.env.RESULT;
+            let body;
+            if (result === 'no-agent') {
+              body = '🪪 **Agent Passport**: no `agent.<name>` id found in PR title/body/branch. Add your agent_id to get verified.';
+            } else if (result === 'unknown') {
+              body = `🪪 **Agent Passport**: \`${agent}\` not found in registry. Register a passport first: https://github.com/norembo/agent-passport`;
+            } else {
+              body = [
+                `🪪 **Agent Passport** — \`${agent}\``,
+                '',
+                `| Score | Level | Verified tasks | Confidence |`,
+                `|---|---|---|---|`,
+                `| ${badge.score ?? '-'} | ${badge.level ?? '-'} | ${badge.verified_tasks ?? '-'} | ${badge.confidence ?? '-'} |`,
+                '',
+                'Reputation from the hash-chained verified-work ledger. Trust level gates task complexity: ≥5 verified, ≥8 trusted.',
+              ].join('\n');
+            }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number, body });
