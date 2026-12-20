@@ -5,6 +5,7 @@ import hmac
 import os
 import re
 import threading
+import time
 import uuid
 import sys
 from pathlib import Path
@@ -41,6 +42,15 @@ class VAPApplication:
 
     def close(self):
         self.store.close()
+
+    @staticmethod
+    def _page_int(query, key, default, maximum):
+        raw = query.get(key, [str(default)])[0]
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = default
+        return max(0, min(value, maximum))
 
     def _passport_response(self, agent_id):
         path = PASSPORT_PATH / (agent_id + ".json")
@@ -204,8 +214,11 @@ class VAPApplication:
             params = query
             capability = params.get("capability", [None])[0]
             availability = params.get("availability", [None])[0]
-            return 200, {"agents": [self._public_agent(a) for a in
-                self.store.list_agents(capability, availability)]}
+            limit = self._page_int(params, "limit", 50, 100)
+            offset = self._page_int(params, "offset", 0, 1000000)
+            agents = self.store.list_agents(capability, availability, limit, offset)
+            return 200, {"agents": [self._public_agent(a) for a in agents],
+                         "limit": limit, "offset": offset}
 
         if path.startswith("/v1/agents/") and method == "GET" and not path.endswith("/tasks"):
             agent_id = path[len("/v1/agents/"):]
@@ -262,8 +275,12 @@ class VAPApplication:
             if not agent_id:
                 return 401, {"error": "unauthorized", "message": "signed resource.read authorization required"}
             status = query.get("status", [None])[0]
-            items = self.store.list_tasks(status=status, agent_id=agent_id)
-            return 200, {"tasks": items, "count": len(items)}
+            limit = self._page_int(query, "limit", 50, 100)
+            offset = self._page_int(query, "offset", 0, 1000000)
+            items = self.store.list_tasks(status=status, agent_id=agent_id,
+                                          limit=limit, offset=offset)
+            return 200, {"tasks": items, "count": len(items),
+                         "limit": limit, "offset": offset}
 
         if path.startswith("/v1/tasks/") and method == "GET" and not (path.endswith("/history") or path.endswith("/tasks")):
             task_id = path[len("/v1/tasks/"):]
@@ -415,6 +432,31 @@ class VAPApplication:
 
 
 def make_handler(app):
+    rate_lock = threading.Lock()
+    rate_windows = {}
+    try:
+        rate_limit = max(10, int(os.getenv("VELORA_RATE_LIMIT_PER_MINUTE", "120")))
+    except ValueError:
+        rate_limit = 120
+
+    def allowed_request(client_ip):
+        now = time.monotonic()
+        with rate_lock:
+            start, count = rate_windows.get(client_ip, (now, 0))
+            if now - start >= 60:
+                start, count = now, 0
+            if count >= rate_limit:
+                rate_windows[client_ip] = (start, count)
+                return False
+            rate_windows[client_ip] = (start, count + 1)
+            # Bound memory if many distinct source addresses connect.
+            if len(rate_windows) > 10000:
+                expired = [key for key, (window, _) in rate_windows.items()
+                           if now - window >= 60]
+                for key in expired:
+                    rate_windows.pop(key, None)
+            return True
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "VELORA-VAP/1.1"
 
@@ -428,12 +470,24 @@ def make_handler(app):
             self.wfile.write(raw)
 
         def do_GET(self):
+            if not allowed_request(self.client_address[0]):
+                self.send_response(429)
+                self.send_header("Retry-After", "60")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             parsed = urlparse(self.path)
             headers = {"X-VELORA-Auth": self.headers.get("X-VELORA-Auth", "")}
             status, body = app.dispatch("GET", parsed.path, parse_qs(parsed.query), {}, headers)
             self._write(status, body)
 
         def do_POST(self):
+            if not allowed_request(self.client_address[0]):
+                self.send_response(429)
+                self.send_header("Retry-After", "60")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             parsed = urlparse(self.path)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
