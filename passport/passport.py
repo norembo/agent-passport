@@ -503,3 +503,79 @@ def selective_disclosure(entries, agent_id, passports=None):
     return {"agent_id": agent_id, "trust_level": trust,
             "verified_tasks_bucket": bucket,
             "claim": f"trust_level>={trust} and verified_tasks>={bucket}"}
+
+
+# ------------------------------------------------------- federated registries
+def issue_trust_anchor(registry_id, anchor_public_key_pem, countersigned_by,
+                       private_key_pem, expires_at=None):
+    """Registry A publishes an anchor; registry B countersigns it (like
+    TLS/DNS). Badges from A are then recognizable inside B."""
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    anchor = {"type": "trust_anchor", "registry": registry_id,
+              "anchor_public_key": anchor_public_key_pem.decode()
+              if isinstance(anchor_public_key_pem, bytes) else anchor_public_key_pem,
+              "countersigned_by": countersigned_by,
+              "issued_at": _now(), "expires_at": expires_at}
+    key = serialization.load_pem_private_key(private_key_pem, password=None)
+    anchor["signature"] = {"algorithm": "ed25519",
+                           "value": base64.b64encode(
+                               key.sign(canonical(anchor).encode())).decode()}
+    return anchor
+
+
+def verify_trust_anchor(anchor, countersigner_public_key_pem, now=None):
+    import base64
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+    body = {k: v for k, v in anchor.items() if k != "signature"}
+    try:
+        serialization.load_pem_public_key(countersigner_public_key_pem).verify(
+            base64.b64decode(anchor["signature"]["value"]),
+            canonical(body).encode())
+    except (InvalidSignature, KeyError, ValueError):
+        return {"valid": False, "reason": "bad countersignature"}
+    if anchor.get("expires_at"):
+        now_dt = _parse_ts(now) if now else datetime.now(timezone.utc)
+        if _parse_ts(anchor["expires_at"]) < now_dt:
+            return {"valid": False, "reason": "expired"}
+    return {"valid": True, "registry": anchor["registry"],
+            "countersigned_by": anchor["countersigned_by"]}
+
+
+# ------------------------------------------------------- canary tasks
+def canary_check(entries, agent_id, min_samples=3, drop_threshold=0.25):
+    """Known-answer canary tasks (evidence.canary=true, quality=correctness).
+    Alerts when recent canary quality drops vs the agent's own baseline —
+    silent model swap or quality decay."""
+    canaries = [e for e in entries
+                if e.get("type") == "task_outcome"
+                and e.get("worker") == agent_id
+                and (e.get("evidence") or {}).get("canary")]
+    if len(canaries) < min_samples * 2:
+        return {"agent_id": agent_id, "status": "insufficient_data",
+                "samples": len(canaries)}
+    half = len(canaries) // 2
+    baseline = sum(e.get("quality") or 0 for e in canaries[:half]) / half
+    recent = sum(e.get("quality") or 0 for e in canaries[half:]) / (len(canaries) - half)
+    drop = baseline - recent
+    return {"agent_id": agent_id,
+            "status": "alert" if drop >= drop_threshold else "ok",
+            "baseline_quality": round(baseline, 3),
+            "recent_quality": round(recent, 3),
+            "samples": len(canaries)}
+
+
+# ------------------------------------------------------- hardware attestation
+ATTESTATION_TYPES = ("yubikey", "tee", "hsm", "none")
+
+
+def validate_attestation(passport):
+    att = passport.get("attestation")
+    if att is None:
+        return []
+    if not isinstance(att, dict) or att.get("type") not in ATTESTATION_TYPES:
+        return [f"attestation.type: {'|'.join(ATTESTATION_TYPES)}"]
+    if att["type"] != "none" and not att.get("evidence"):
+        return ["attestation.evidence privalomas aparatiniam pririšimui"]
+    return []
