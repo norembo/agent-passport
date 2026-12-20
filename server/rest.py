@@ -192,8 +192,11 @@ class VAPApplication:
             errors = ledger.verify_chain()
             return 200, {"valid": not errors, "entries": len(ledger.entries), "errors": errors}
 
-        if path.startswith("/v1/passports/") and path.endswith("/badge.svg") and method == "GET":
-            agent_id = path[len("/v1/passports/"):-len("/badge.svg")]
+        if method == "GET" and ((path.startswith("/v1/passports/") and path.endswith("/badge.svg")) or (path.startswith("/badge/") and path.endswith(".svg"))):
+            if path.startswith("/badge/"):
+                agent_id = path[len("/badge/"):-len(".svg")]
+            else:
+                agent_id = path[len("/v1/passports/"):-len("/badge.svg")]
             try:
                 passport = self._passport_response(agent_id)
             except (ValueError, json.JSONDecodeError, OSError):
@@ -515,6 +518,15 @@ def make_handler(app):
         server_version = "VELORA-VAP/1.1"
 
         def _write(self, status, body):
+            if isinstance(body, dict) and body.get("content_type") == "image/svg+xml" and "svg" in body:
+                raw = body["svg"].encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")

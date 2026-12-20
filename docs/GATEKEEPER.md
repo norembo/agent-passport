@@ -26,3 +26,13 @@ Kritiniai (≥8) — tik `trusted`.
 
 Tai tas pats modelis kaip FIXA: naujas meistras negauna didžiausių
 objektų pirmą dieną; patikrintas darbas atidaro didesnes teises.
+
+## Gyvas badge README'ui
+
+```markdown
+![Agent Passport](https://tavo-serveris/badge/agent.hermes.svg)
+```
+
+`GET /badge/{agent_id}.svg` (alias `/v1/passports/{agent_id}/badge.svg`)
+grąžina gyvą SVG su score ir lygiu tiesiai iš ledger, `image/svg+xml`,
+cache 5 min. Kiekvienas README su badge yra organinė protokolo reklama.
