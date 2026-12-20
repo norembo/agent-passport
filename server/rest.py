@@ -214,7 +214,7 @@ class VAPApplication:
             params = query
             capability = params.get("capability", [None])[0]
             availability = params.get("availability", [None])[0]
-            limit = self._page_int(params, "limit", 50, 100)
+            limit = max(1, self._page_int(params, "limit", 50, 100))
             offset = self._page_int(params, "offset", 0, 1000000)
             agents = self.store.list_agents(capability, availability, limit, offset)
             return 200, {"agents": [self._public_agent(a) for a in agents],
@@ -275,7 +275,7 @@ class VAPApplication:
             if not agent_id:
                 return 401, {"error": "unauthorized", "message": "signed resource.read authorization required"}
             status = query.get("status", [None])[0]
-            limit = self._page_int(query, "limit", 50, 100)
+            limit = max(1, self._page_int(query, "limit", 50, 100))
             offset = self._page_int(query, "offset", 0, 1000000)
             items = self.store.list_tasks(status=status, agent_id=agent_id,
                                           limit=limit, offset=offset)
