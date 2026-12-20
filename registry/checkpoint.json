@@ -1,0 +1,6 @@
+{
+  "type": "ledger.checkpoint",
+  "entries": 10,
+  "root_hash": "7afa5348a4b5e39c984e8f8ea081141e1804ffd4e7169b45f1428b7dee8efc6b",
+  "timestamp": "2026-12-20T10:46:02Z"
+}

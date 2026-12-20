@@ -365,9 +365,24 @@ def reputation(entries, agent_id, passports=None, now=None):
         verifier_passport = passports.get(e.get("verifier")) or {}
         weight = VERIFIER_WEIGHT.get(
             verifier_passport.get("trust_level"), 0.25)
-        if e.get("outcome") == "verified" and _is_collusive_pair(agent_id, e.get("verifier"), collusion):
-            weight *= 0.1
-            collusion_adjusted_events += 1
+        if e.get("outcome") == "verified":
+            # Reciprocal-verification dampening: if A and B verify each
+            # other repeatedly within 7 days, each mutual verification
+            # counts less: factor = 1 / (1 + reciprocal_count_in_window).
+            verifier = e.get("verifier")
+            entry_ts = _parse_ts(e["timestamp"])
+            reciprocal = sum(
+                1 for other in entries
+                if other.get("type") == "task_outcome"
+                and other.get("outcome") == "verified"
+                and other.get("worker") == verifier
+                and other.get("verifier") == agent_id
+                and abs((_parse_ts(other["timestamp"]) - entry_ts).total_seconds()) <= 7 * 86400)
+            if reciprocal:
+                weight *= 1.0 / (1 + reciprocal)
+                collusion_adjusted_events += 1
+            if _is_collusive_pair(agent_id, verifier, collusion):
+                weight *= 0.1
         age_days = max(0.0, (now_dt - _parse_ts(e["timestamp"])
                              ).total_seconds() / 86400)
         decay = 0.5 ** (age_days / HALF_LIFE_DAYS)
