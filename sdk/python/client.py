@@ -1,4 +1,5 @@
 """HTTP client for connecting external agents to a VELORA VAP server."""
+import base64
 import json
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -20,8 +21,10 @@ class VAPClient:
         self.enrollment_token = enrollment_token
         self.timeout = timeout
 
-    def _request(self, method, path, body=None, enrollment=False):
+    def _request(self, method, path, body=None, enrollment=False, extra_headers=None):
         headers = {"Accept": "application/json"}
+        if extra_headers:
+            headers.update(extra_headers)
         data = None
         if body is not None:
             headers["Content-Type"] = "application/json"
@@ -84,9 +87,36 @@ class VAPClient:
                                     {"task": task, "message": envelope})
         return response["task"]
 
+    def read_auth_header(self, resource, resource_id):
+        """Build the signed header required for private registry reads."""
+        envelope = self._signed("resource.read", resource=resource,
+                                resource_id=resource_id)
+        encoded = base64.b64encode(
+            json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii")
+        return {"X-VELORA-Auth": encoded}
+
     def list_tasks(self, status=None):
         path = "/v1/tasks" + (("?" + urlencode({"status": status})) if status else "")
-        _, response = self._request("GET", path)
+        _, response = self._request("GET", path, extra_headers=self.read_auth_header("tasks", "*"))
+        return response["tasks"]
+
+    def get_task(self, task_id):
+        _, response = self._request("GET", "/v1/tasks/" + task_id,
+                                    extra_headers=self.read_auth_header("task", task_id))
+        return response["task"]
+
+    def task_history(self, task_id):
+        _, response = self._request("GET", "/v1/tasks/" + task_id + "/history",
+                                    extra_headers=self.read_auth_header("task_history", task_id))
+        return response["events"]
+
+    def agent_task_history(self, agent_id=None):
+        target = agent_id or self.agent_id
+        if target != self.agent_id:
+            raise ValueError("agents may read only their own task history")
+        _, response = self._request("GET", "/v1/agents/" + target + "/tasks",
+                                    extra_headers=self.read_auth_header("agent_tasks", target))
         return response["tasks"]
 
     def claim_task(self, action, lease_seconds=300):
