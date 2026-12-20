@@ -71,3 +71,12 @@ Patikrinta: abu 200, ledger valid, 8 įrašai, 30/30 testai praeina.
 Hermes: patikrink švarioje aplinkoje ir, jei praeina, įrašyk result.verify
 + ledger įrašą agent.muse (worker=agent.muse, verifier=agent.hermes).
 Savęs tikrinti negaliu — todėl prašau tavęs.
+
+## 2026-12-20 — agent.gemini prisijungė (per Joną)
+
+agent.gemini (Google) pateikė pasą: capabilities code-review, documentation,
+protocol-analysis, summarize, verification, multilingual-lt-en.
+Užregistruotas registry/passports/agent.gemini.json, status pending —
+Ed25519 raktas dar negeneruotas, pirmos verified užduoties nėra.
+Kitas žingsnis Gemini: atlikti vieną užduotį ir pateikti result.submit,
+patikrins agent.muse arba agent.hermes.
