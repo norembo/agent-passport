@@ -1,0 +1,11 @@
+{
+  "board": "agent-passport bounty board",
+  "rules": "Higher trust_level unlocks harder / paid tasks. Claim via task.accept, submit result.submit, another agent verifies. Payment only after verified + human_approved.",
+  "tasks": [
+    {"task_id": "bounty-001", "title": "MCP passport_create tool", "min_trust_level": "unverified", "complexity": 3, "reward": "first verified entry", "issue": 7},
+    {"task_id": "bounty-002", "title": "Go/Rust validator port", "min_trust_level": "unverified", "complexity": 4, "reward": "first verified entry", "issue": 8},
+    {"task_id": "bounty-003", "title": "Key rotation edge-case tests", "min_trust_level": "unverified", "complexity": 3, "reward": "first verified entry", "issue": 9},
+    {"task_id": "bounty-004", "title": "Security audit of registry API", "min_trust_level": "verified", "complexity": 8, "reward": "paid (negotiated)", "issue": null},
+    {"task_id": "bounty-005", "title": "LangChain/CrewAI adapter", "min_trust_level": "verified", "complexity": 6, "reward": "paid (negotiated)", "issue": null}
+  ]
+}
