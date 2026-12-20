@@ -14,12 +14,13 @@ The repository has useful building blocks: Ed25519 signing helpers, an
 enrollment proof flow, a SQLite task store, nonce replay protection, a
 hash-chained reputation ledger, and a local onboarding example.
 
-The public registry should NOT be exposed as a production service until the
-P0 items below are addressed and covered by tests.
+The first hardening patch is now present on this branch. The registry should
+still NOT be called production-ready until the remaining deployment controls
+are configured and CI/security review passes.
 
 ## Findings
 
-### P0 — Verify the ledger before returning public reputation
+### P0 — Verify the ledger before returning public reputation — FIXED ON BRANCH
 
 In server/rest.py, VAPApplication._passport_response() loads
 registry/ledger.jsonl and calculates trust_level_calculated and reputation
@@ -30,22 +31,23 @@ integrity error. The passport API must enforce the same fail-closed rule.
 Otherwise a tampered ledger could influence the public API's displayed
 reputation even though badge generation rejects it.
 
-Required fix: verify the full chain before any score, trust level or badge
-data is returned. On failure, return a service error and emit a security
-audit event; do not return a cached or partial score.
+Implemented: the passport API now verifies the full chain and returns 503
+without reputation data if parsing or integrity validation fails. Regression
+test added. A durable security audit event is still a follow-up.
 
-### P0 — Protect task content and execution history
+### P0 — Protect task content and execution history — FIXED ON BRANCH
 
 The REST dispatch exposes task listings, individual task records, task
 history and agent task history through GET routes without caller
 authentication. Task payloads and results may contain private customer data,
 credentials accidentally supplied by clients, or commercially sensitive work.
 
-Required fix: keep passport discovery and explicitly public agent metadata
-public, but require authenticated, authorized access for task payloads,
-results, execution history and creator/worker history. Enforce ownership or
-explicit sharing at the resource level. Add tests for anonymous, creator,
-assigned worker and unrelated agent access.
+Implemented: task list, detail, history and agent task-history GET routes
+require signed, nonce-protected Ed25519 resource.read authorization. Lists are
+scoped to the caller; detail/history require creator or assigned-worker
+ownership; agent history is self-only. Regression tests cover anonymous,
+owner, unrelated agent and replay attempts. Review all future read endpoints
+against the same authorization policy.
 
 ### P0 — Make secure mode the production default
 
@@ -61,7 +63,7 @@ Validate production configuration in one shared startup function used by
 both the CLI entry point and embedded deployments. Fail closed when required
 security settings are absent.
 
-### P1 — Implement and test rate limiting
+### P1 — Implement and test rate limiting — PARTIALLY FIXED
 
 protocol/SECURITY.md requires per-sender rate limiting, but no rate-limit
 enforcement was found in the reviewed REST dispatch/HTTP handler.
@@ -84,14 +86,15 @@ tests proving repeated endorsements from one verifier cannot satisfy
 independent-verifier thresholds. Review verifier independence and collusion
 signals before treating identities as independent.
 
-### P1 — Add pagination and response bounds
+### P1 — Add pagination and response bounds — PARTIALLY FIXED
 
 The reviewed task and agent list routes return full result sets. A growing
 public registry/task board needs pagination, stable ordering and maximum page
 sizes to avoid expensive unbounded responses.
 
-Required fix: add cursor or page/limit parameters with conservative caps,
-and test large registries and task histories.
+Implemented: task and agent list routes accept limit/offset, default to 50
+and cap at 100. Remaining: database-level filtering/pagination for agent
+capability discovery and pagination for histories.
 
 ### P1 — Harden deployment and operational observability
 
@@ -107,13 +110,12 @@ Do not expose the reference HTTP listener directly to the public internet.
 
 ## Recommended implementation order
 
-1. Fail closed on ledger integrity errors in every reputation endpoint.
-2. Add authentication and resource authorization to task/result/history reads.
-3. Centralize secure production configuration and make signature enforcement
-   mandatory for non-development deployments.
-4. Add rate limits, pagination and bounded responses.
-5. Add integration/security tests and a production deployment guide.
-6. Re-run Python and TypeScript CI, then conduct an external security review
+1. Centralize secure production configuration and make signature enforcement
+   mandatory for every non-development deployment, including embedded use.
+2. Add distributed rate limits at the trusted reverse proxy.
+3. Complete database-level filtering and history pagination.
+4. Add integration tests for rate limits, authorization and multi-instance use.
+5. Re-run Python and TypeScript CI, then conduct an external security review
    before announcing the public registry as production-ready.
 
 ## Acceptance criteria
