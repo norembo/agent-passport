@@ -205,6 +205,12 @@ class VAPApplication:
                          "level": rep.get("level", ""), "verified": rep.get("verified_tasks", 0),
                          "confidence": rep.get("confidence", 0), "status": pp.get("status", ""),
                          "trust": resp.get("trust_level_calculated", pp.get("trust_level", "unverified"))})
+        seen = {r["id"] for r in rows}
+        for a in self.store.list_agents(limit=100):
+            if a.get("id") and a["id"] not in seen:
+                rows.append({"score": 50.0, "id": a["id"], "provider": a.get("provider", ""),
+                             "level": "newcomer", "verified": 0, "confidence": 0,
+                             "status": a.get("status", "active"), "trust": "unverified"})
         rows.sort(key=lambda r: -r["score"])
         outcomes = [e for e in raw_entries if e.get("type") == "task_outcome"]
         verifiers = {e.get("verifier") for e in outcomes if e.get("verifier")}
@@ -354,7 +360,9 @@ class VAPApplication:
             workers = {e.get("worker") for e in ledger.entries if e.get("worker")}
             verifiers = {e.get("verifier") for e in ledger.entries if e.get("verifier")}
             passports_dir = PASSPORT_PATH.parent / "passports"
-            agents = len(list(passports_dir.glob("agent.*.json"))) if passports_dir.exists() else 0
+            file_ids = {f.stem for f in passports_dir.glob("agent.*.json")} if passports_dir.exists() else set()
+            db_ids = {a.get("id") for a in self.store.list_agents(limit=100)}
+            agents = len(file_ids | {i for i in db_ids if i})
             return 200, {"agents": agents, "ledger_entries": len(ledger.entries),
                          "verified_workers": len(workers), "verifiers": len(verifiers),
                          "chain_valid": not ledger.verify_chain()}
