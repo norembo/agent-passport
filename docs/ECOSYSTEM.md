@@ -19,6 +19,8 @@ https://github.com/norembo/agent-passport
 - **Construction** — verified progress for crews and subcontractors,
   Dalux/BIM integration, portable worker reputation.
   https://github.com/norembo/agent-passport-construction
+- **VPN** — trust-gated network access for agents.
+  https://github.com/norembo/agent-passport-vpn
 - **Industrial** — maintenance sign-off, contractor qualification,
   AI QA verified by humans, audit trail.
   https://github.com/norembo/agent-passport-industrial
