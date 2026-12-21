@@ -1,12 +1,15 @@
 // VELORA Agent Passport + reputacija — TypeScript versija.
 // Ekvivalentiška passport.py; veikia Node 24 type-stripping režimu,
 // be išorinių priklausomybių.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createPublicKey, randomUUID, sign as cryptoSign, verify as cryptoVerify } from "node:crypto";
 
 export const PASSPORT_VERSION = "1.0";
+// Legacy reference values only: verifier weight is dynamic since
+// audit remediation 2026-12-21 (see dynamicVerifierWeights).
 export const VERIFIER_WEIGHT: Record<string, number> = {
   unverified: 0.25, verified: 0.6, trusted: 1.0,
 };
+export const VERIFIER_WEIGHT_FLOOR = 0.25;
 export const OUTCOMES = ["verified", "failed", "verification_rejected"];
 const HALF_LIFE_DAYS = 180;
 const GENESIS_PREV_HASH = "0".repeat(64);
@@ -119,6 +122,60 @@ export function validatePassport(p: Partial<Passport>): string[] {
   return errors;
 }
 
+
+// Verifier authentication (audit 2026-12-21, CRITICAL): result.verify
+// must carry a valid Ed25519 signature by msg.from's registered key.
+export function signVerifyMessage(msg: Record<string, any>,
+    privateKeyPem: string): Record<string, any> {
+  const signed = { ...msg };
+  delete signed.signature;
+  signed.signature = { algorithm: "ed25519", value: cryptoSign(
+    null, Buffer.from(canonical(signed), "utf-8"),
+    privateKeyPem).toString("base64") };
+  return signed;
+}
+
+export function verifyVerifierSignature(msg: Record<string, any>,
+    passports: Record<string, Passport> = {},
+    revokedAgents: Set<string> = new Set()): string {
+  const verifier = msg.from;
+  if (!verifier || !AGENT_ID_RE.test(verifier))
+    throw new Error("verifier authentication: invalid verifier id");
+  if (revokedAgents.has(verifier))
+    throw new Error("verifier authentication: verifier passport revoked");
+  const passport: any = passports[verifier];
+  if (!passport)
+    throw new Error("verifier authentication: verifier not registered");
+  if (passport.agent_id && passport.agent_id !== verifier)
+    throw new Error("verifier authentication: passport id mismatch");
+  if ((passport.status ?? "active") !== "active")
+    throw new Error("verifier authentication: verifier passport not active");
+  const pk = passport.public_key ?? {};
+  if (pk.algorithm !== "ed25519" || !pk.key)
+    throw new Error("verifier authentication: no registered Ed25519 key");
+  const history = passport.key_history ?? [];
+  if (history.length &&
+      history.filter((k: any) => k.status === "active" && k.key === pk.key).length !== 1)
+    throw new Error("verifier authentication: key not active in key_history");
+  const sig = msg.signature ?? {};
+  if (sig.algorithm !== "ed25519" || !sig.value)
+    throw new Error("verifier authentication: missing Ed25519 signature");
+  const body = { ...msg };
+  delete body.signature;
+  let ok = false;
+  try {
+    const keyObj = pk.key.includes("BEGIN PUBLIC KEY")
+      ? createPublicKey(pk.key)
+      : createPublicKey({ key: Buffer.from(pk.key, "base64"),
+                          format: "der", type: "spki" });
+    if (keyObj.asymmetricKeyType !== "ed25519") throw new Error("not ed25519");
+    ok = cryptoVerify(null, Buffer.from(canonical(body), "utf-8"),
+                      keyObj, Buffer.from(sig.value, "base64"));
+  } catch { ok = false; }
+  if (!ok) throw new Error("verifier authentication: invalid signature");
+  return verifier;
+}
+
 export class Ledger {
   entries: LedgerEntry[] = [];
 
@@ -186,9 +243,12 @@ export class Ledger {
   appendFromVapVerify(msg: Record<string, any>, opts: {
     complexity?: number; on_time?: boolean | null;
     quality?: number | null; timestamp?: string;
+    passports?: Record<string, Passport>; revokedAgents?: Set<string>;
   } = {}): LedgerEntry {
     if (msg.protocol !== "VAP" || msg.type !== "result.verify")
       throw new Error("reikia VAP result.verify žinutės");
+    verifyVerifierSignature(msg, opts.passports ?? {},
+                            opts.revokedAgents ?? new Set());
     if (!msg.task?.id) throw new Error("result.verify reikia task.id");
     return this.appendOutcome({
       task_id: msg.task.id, worker: msg.to, verifier: msg.from,
@@ -197,7 +257,8 @@ export class Ledger {
       complexity: opts.complexity, on_time: opts.on_time,
       quality: opts.quality,
       evidence: { vap_message_id: msg.message_id ?? null,
-                  reply_to: msg.reply_to ?? null },
+                  reply_to: msg.reply_to ?? null,
+                  verifier_signature: "ed25519" },
       timestamp: opts.timestamp,
     });
   }
@@ -286,19 +347,25 @@ function isCollusivePair(a: string, b: string | null,
   return pairs.some(p => p.agent_a === left && p.agent_b === right);
 }
 
-export function reputation(entries: LedgerEntry[], agentId: string,
-    passports: Record<string, Passport> = {}, nowIso?: string) {
-  const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+function reputationWithWeights(entries: LedgerEntry[], agentId: string,
+    weights: Record<string, number>, nowMs: number,
+    collusion: ReturnType<typeof analyzeCollusion>) {
   let raw = 0, weightedEvents = 0, collusionAdjustedEvents = 0;
   const counts = { verified: 0, failed: 0, verification_rejected: 0 };
-  const collusion = analyzeCollusion(entries);
   for (const e of entries) {
     if (e.type !== "task_outcome" || e.worker !== agentId) continue;
+    if (!(e.outcome! in counts)) continue;
     counts[e.outcome as keyof typeof counts] += 1;
-    let weight = VERIFIER_WEIGHT[passports[e.verifier ?? ""]?.trust_level] ?? 0.25;
-    if (e.outcome === "verified" && isCollusivePair(agentId, e.verifier, collusion.flagged_pairs)) {
-      weight *= 0.1;
-      collusionAdjustedEvents += 1;
+    let weight = weights[e.verifier ?? ""] ?? VERIFIER_WEIGHT_FLOOR;
+    if (e.outcome === "verified") {
+      const entryMs = Date.parse(e.timestamp);
+      const reciprocal = entries.filter(o =>
+        o.type === "task_outcome" && o.outcome === "verified" &&
+        o.worker === e.verifier && o.verifier === agentId &&
+        Math.abs(Date.parse(o.timestamp) - entryMs) <= 7 * 86400000).length;
+      if (reciprocal) { weight *= 1 / (1 + reciprocal); collusionAdjustedEvents += 1; }
+      if (isCollusivePair(agentId, e.verifier, collusion.flagged_pairs))
+        weight *= 0.1;
     }
     const ageDays = Math.max(0, (nowMs - Date.parse(e.timestamp)) / 86400000);
     const decay = Math.pow(0.5, ageDays / HALF_LIFE_DAYS);
@@ -313,10 +380,68 @@ export function reputation(entries: LedgerEntry[], agentId: string,
   else if (score >= 65) level = "established";
   else if (score < 35) level = "at_risk";
   else level = "building";
-  const round = (x: number, d: number) =>
-    Math.round(x * 10 ** d) / 10 ** d;
+  const round = (x: number, d: number) => Math.round(x * 10 ** d) / 10 ** d;
   return { agent_id: agentId, score: round(score, 2), raw: round(raw, 4),
            confidence: round(confidence, 4), level, counts,
            collusion_flags: collusion.flagged_pairs.filter(p => p.agent_a === agentId || p.agent_b === agentId),
            collusion_adjusted_events: collusionAdjustedEvents };
+}
+
+// Dynamic verifier weights: same deterministic fixed-point rule as
+// passport.py dynamic_verifier_weights. Static trust_level grants
+// nothing; bootstrapWeights are registry-designated anchors, cap 1.0.
+export function dynamicVerifierWeights(entries: LedgerEntry[],
+    passports: Record<string, Passport> = {}, nowIso?: string,
+    bootstrapWeights: Record<string, number> = {}): Record<string, number> {
+  const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+  const collusion = analyzeCollusion(entries);
+  const agents = [...new Set([
+    ...entries.filter(e => e.type === "task_outcome")
+      .flatMap(e => [e.worker, e.verifier]).filter(Boolean) as string[],
+    ...Object.keys(passports), ...Object.keys(bootstrapWeights)])].sort();
+  const bootstrap: Record<string, number> = {};
+  for (const [a, w] of Object.entries(bootstrapWeights))
+    bootstrap[a] = Math.min(1.0, Math.max(VERIFIER_WEIGHT_FLOOR, w));
+  let weights: Record<string, number> = {};
+  for (const a of agents) weights[a] = bootstrap[a] ?? VERIFIER_WEIGHT_FLOOR;
+  const verifiedBy = new Map(agents.map(a => {
+    const mine = entries.filter(e => e.type === "task_outcome" &&
+      e.worker === a && e.outcome === "verified");
+    return [a, [mine.length,
+      new Set(mine.map(e => e.verifier).filter(Boolean)).size] as const];
+  }));
+  for (let iter = 0; iter < 100; iter++) {
+    const next: Record<string, number> = {};
+    for (const a of agents) {
+      const rep = reputationWithWeights(entries, a, weights, nowMs, collusion);
+      const [verified, distinct] = verifiedBy.get(a)!;
+      const progress = Math.sqrt(Math.min(1, verified / 10) *
+                                 Math.min(1, distinct / 2)) *
+        Math.min(1, Math.max(0, (rep.score - 50) / 15));
+      const target = Math.max(VERIFIER_WEIGHT_FLOOR + 0.75 * progress,
+                              bootstrap[a] ?? 0);
+      next[a] = weights[a] + 0.5 * (target - weights[a]);
+    }
+    const delta = Math.max(0, ...agents.map(a => Math.abs(next[a] - weights[a])));
+    weights = next;
+    if (delta < 1e-10) break;
+  }
+  for (const a of agents) weights[a] = Math.round(weights[a] * 1e6) / 1e6;
+  return weights;
+}
+
+export function reputation(entries: LedgerEntry[], agentId: string,
+    passports: Record<string, Passport> = {}, nowIso?: string,
+    bootstrapWeights: Record<string, number> = {}) {
+  const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+  const weights = dynamicVerifierWeights(entries, passports, nowIso,
+                                         bootstrapWeights);
+  const rep = reputationWithWeights(entries, agentId, weights, nowMs,
+                                    analyzeCollusion(entries));
+  const verifierWeights: Record<string, number> = {};
+  for (const v of [...new Set(entries
+      .filter(e => e.type === "task_outcome" && e.worker === agentId)
+      .map(e => e.verifier).filter(Boolean) as string[])].sort())
+    if (v in weights) verifierWeights[v] = weights[v];
+  return { ...rep, verifier_weights: verifierWeights };
 }

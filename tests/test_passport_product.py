@@ -24,8 +24,11 @@ class PassportProductTests(unittest.TestCase):
                                   timestamp="2026-12-20T01:00:00Z")
         passports = {"agent.judge1": {"trust_level": "trusted"},
                      "agent.judge2": {"trust_level": "trusted"}}
-        self.assertEqual(promoted_trust_level(ledger.entries, "agent.worker", passports,
-                                              now="2026-12-20T02:00:00Z"), "verified")
+        self.assertEqual(promoted_trust_level(
+            ledger.entries, "agent.worker", passports,
+            now="2026-12-20T02:00:00Z",
+            bootstrap_weights={"agent.judge1": 1.0, "agent.judge2": 1.0}),
+            "verified")
 
     def test_key_rotation_retains_old_key_and_revocation(self):
         p = create_passport("agent.rotate", "Rotate", "Test", ["check"],

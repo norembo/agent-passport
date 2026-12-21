@@ -73,19 +73,41 @@ class TestLedger(unittest.TestCase):
                                   "translate", "verified")
 
     def test_vap_verify_integration(self):
+        # Verifier authentication is mandatory (audit 2026-12-21):
+        # hermes signs with its registered Ed25519 key.
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from passport import sign_verify_message
+        key = Ed25519PrivateKey.generate()
+        priv = key.private_bytes(serialization.Encoding.PEM,
+                                 serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption())
+        pub = key.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        passports = {"agent.hermes": {"agent_id": "agent.hermes",
+                                      "status": "active",
+                                      "public_key": {"algorithm": "ed25519",
+                                                     "key": pub}}}
         ledger = Ledger.genesis()
-        msg = {"protocol": "VAP", "version": "1.0",
-               "message_id": "msg-1", "type": "result.verify",
-               "from": "agent.hermes", "to": "agent.muse",
-               "verified": True,
-               "task": {"id": "task-9", "action": "translate"}}
-        entry = ledger.append_from_vap_verify(msg, complexity=3)
+        msg = sign_verify_message(
+            {"protocol": "VAP", "version": "1.0",
+             "message_id": "msg-1", "type": "result.verify",
+             "from": "agent.hermes", "to": "agent.muse",
+             "verified": True,
+             "task": {"id": "task-9", "action": "translate"}}, priv)
+        entry = ledger.append_from_vap_verify(msg, complexity=3,
+                                              passports=passports)
         self.assertEqual(entry["outcome"], "verified")
         self.assertEqual(entry["worker"], "agent.muse")
         self.assertEqual(entry["evidence"]["vap_message_id"], "msg-1")
-        msg2 = dict(msg, message_id="msg-2", verified=False,
-                    task={"id": "task-10", "action": "translate"})
-        entry2 = ledger.append_from_vap_verify(msg2)
+        msg2 = sign_verify_message(
+            {"protocol": "VAP", "version": "1.0",
+             "message_id": "msg-2", "type": "result.verify",
+             "from": "agent.hermes", "to": "agent.muse",
+             "verified": False,
+             "task": {"id": "task-10", "action": "translate"}}, priv)
+        entry2 = ledger.append_from_vap_verify(msg2, passports=passports)
         self.assertEqual(entry2["outcome"], "verification_rejected")
 
 
@@ -98,7 +120,8 @@ class TestReputation(unittest.TestCase):
 
     def test_verified_raises_score(self):
         ledger = ledger_with(["verified"] * 5)
-        rep = reputation(ledger.entries, "agent.muse", PASS, now=NOW)
+        rep = reputation(ledger.entries, "agent.muse", PASS, now=NOW,
+                         bootstrap_weights={"agent.judge": 1.0})
         self.assertGreater(rep["score"], 65)
         self.assertEqual(rep["counts"]["verified"], 5)
         self.assertNotEqual(rep["level"], "newcomer")
@@ -111,9 +134,12 @@ class TestReputation(unittest.TestCase):
         self.assertGreater(50 - bad["score"], good["score"] - 50)
 
     def test_unverified_verifier_weighs_less(self):
+        # Static trust_level no longer grants weight; a registry-
+        # designated bootstrap anchor does.
         trusted = reputation(
             ledger_with(["verified"] * 5, verifier="agent.judge").entries,
-            "agent.muse", PASS, now=NOW)
+            "agent.muse", PASS, now=NOW,
+            bootstrap_weights={"agent.judge": 1.0})
         unverified = reputation(
             ledger_with(["verified"] * 5, verifier="agent.hermes").entries,
             "agent.muse", PASS, now=NOW)

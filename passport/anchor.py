@@ -38,17 +38,72 @@ def load_ledger(path: str | Path) -> list[dict]:
     return entries
 
 
+def canonical_json(obj) -> str:
+    """Canonical JSON used for entry hashes: sorted keys, no spaces,
+    UTF-8 (ensure_ascii=False). Must match passport.passport.canonical."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False)
+
+
+def entry_hash(entry: dict) -> str:
+    body = {k: v for k, v in entry.items() if k != "hash"}
+    return hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+
+
 def verify_chain(entries: list[dict]) -> list[str]:
-    """Return problems: broken prev_hash links or missing hashes."""
+    """Full cryptographic verification of EVERY entry (audit 2026-12-21).
+
+    Recalculates SHA-256 over canonical JSON for each entry, checks
+    index continuity from 0, prev_hash links, hash format, and entry
+    shape. Returns problems; empty list = chain cryptographically
+    sound. Malformed entries are reported, never silently skipped."""
     problems = []
+    if not isinstance(entries, list) or not entries:
+        return ["ledger is empty or not a list"]
     prev = "0" * 64
+    seen_ids = set()
     for i, e in enumerate(entries):
+        if not isinstance(e, dict):
+            problems.append(f"entry {i}: not a JSON object")
+            continue
+        if e.get("index") != i:
+            problems.append(f"entry {i}: index discontinuity ({e.get('index')!r})")
         if e.get("prev_hash") != prev:
             problems.append(f"entry {i}: prev_hash mismatch")
-        if not e.get("hash"):
-            problems.append(f"entry {i}: missing hash")
-            break
-        prev = e["hash"]
+        h = e.get("hash")
+        if not isinstance(h, str) or len(h) != 64 or \
+                any(c not in "0123456789abcdef" for c in h):
+            problems.append(f"entry {i}: malformed hash")
+            prev = h if isinstance(h, str) else prev
+            continue
+        try:
+            recomputed = entry_hash(e)
+        except (TypeError, ValueError) as exc:
+            problems.append(f"entry {i}: not canonically serializable ({exc})")
+            prev = h
+            continue
+        if recomputed != h:
+            problems.append(f"entry {i}: hash mismatch (tampered content)")
+        eid = e.get("entry_id")
+        if eid is not None:
+            if eid in seen_ids:
+                problems.append(f"entry {i}: duplicate entry_id {eid}")
+            seen_ids.add(eid)
+        prev = h
+    return problems
+
+
+def verify_ledger(entries: list[dict], expected_root: str | None = None,
+                  expected_entries: int | None = None) -> list[str]:
+    """verify_chain + optional final-root / length expectations."""
+    problems = verify_chain(entries)
+    if expected_entries is not None and len(entries) != expected_entries:
+        problems.append(
+            f"entry count {len(entries)} != expected {expected_entries}")
+    if expected_root is not None:
+        root = entries[-1].get("hash") if entries and isinstance(entries[-1], dict) else None
+        if root != expected_root:
+            problems.append(f"final root {root} != expected {expected_root}")
     return problems
 
 
@@ -90,7 +145,9 @@ def verify_anchor(payload: dict, entries: list[dict]) -> bool:
     the entry at last_index must carry the anchored root hash.
     """
     idx = payload.get("last_index")
-    if not isinstance(idx, int) or idx < 0 or idx >= len(entries):
+    if not isinstance(idx, int) or isinstance(idx, bool) or idx < 0 or idx >= len(entries):
+        return False
+    if payload.get("entries") != idx + 1:
         return False
     if verify_chain(entries[: idx + 1]):
         return False

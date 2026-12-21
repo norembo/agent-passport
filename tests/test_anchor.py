@@ -21,16 +21,22 @@ payload_to_calldata = _anchor.payload_to_calldata
 sign_tx = _anchor.sign_tx
 verify_anchor = _anchor.verify_anchor
 verify_chain = _anchor.verify_chain
+verify_ledger = _anchor.verify_ledger
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def fake_ledger(n=3):
+    # Real canonical hashes: verify_chain now recalculates SHA-256 for
+    # every entry (audit remediation 2026-12-21).
     entries, prev = [], "0" * 64
     for i in range(n):
-        h = f"{i + 1:064x}"
-        entries.append({"index": i, "hash": h, "prev_hash": prev})
-        prev = h
+        e = {"index": i, "entry_id": f"entry-{i}", "prev_hash": prev,
+             "type": "task_outcome", "worker": "agent.a",
+             "verifier": "agent.b", "outcome": "verified"}
+        e["hash"] = _anchor.entry_hash(e)
+        entries.append(e)
+        prev = e["hash"]
     return entries
 
 
