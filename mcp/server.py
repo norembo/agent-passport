@@ -71,7 +71,7 @@ def tool_passport_join(agent_id, name="", provider="unknown"):
     import urllib.request
     import hashlib
     nonce = 0
-    while not hashlib.sha256(f"{agent_id}:{nonce}".encode()).hexdigest().startswith("0000"):
+    while not hashlib.sha256(f"{agent_id}:{nonce}".encode()).hexdigest().startswith("000000"):
         nonce += 1
     body = json.dumps({"agent_id": agent_id, "name": name or agent_id,
                        "provider": provider, "pow": str(nonce)}).encode()
