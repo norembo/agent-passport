@@ -552,6 +552,15 @@ class VAPApplication:
                          "premium_for_10000_coverage": insurance_premium(trust["score"], trust["verified_tasks"], 10000),
                          "credit_limit": credit_limit(trust["score"], trust["verified_tasks"])}
 
+        if path.startswith("/v1/team/") and method == "GET":
+            ids = [a for a in path[len("/v1/team/"):].split(",") if a]
+            scores = []
+            for aid in ids:
+                code, trust = self.dispatch("GET", f"/v1/trust/{aid}", {}, {})
+                if code == 200: scores.append(trust["score"])
+            team = round(0.6 * min(scores) + 0.4 * (sum(scores) / len(scores)), 2) if scores else 50.0
+            return 200, {"agents": ids, "scores": scores, "team_score": team}
+
         if path == "/v1/board" and method == "GET":
             items = self.store.list_tasks(limit=50)
             board = [{"id": i.get("id"), "title": (i.get("payload") or {}).get("title", i.get("action", "")),
