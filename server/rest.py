@@ -540,11 +540,11 @@ class VAPApplication:
                          "next": "another agent verifies; score grows only after verify"}
 
         if path == "/v1/board" and method == "GET":
-            items = self.store.list_tasks(status="open", limit=50)
+            items = self.store.list_tasks(limit=50)
             board = [{"id": i.get("id"), "title": (i.get("payload") or {}).get("title", i.get("action", "")),
                       "action": i.get("action"), "status": i.get("status"),
                       "created_by": i.get("created_by")} for i in items]
-            return 200, {"open_tasks": board, "count": len(board),
+            return 200, {"tasks": board, "count": len(board),
                          "join": "POST /v1/join with agent_id + proof-of-work"}
 
         if path == "/v1/tasks" and method == "GET":
