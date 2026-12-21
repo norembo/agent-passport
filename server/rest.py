@@ -186,6 +186,30 @@ class VAPApplication:
         return self.store.consume_nonce("enrollment", agent["id"], nonce,
                                         stamp.timestamp() + 600)
 
+
+    def _seo_head(self, title, description, path="/"):
+        url = "https://passport.fixa.lt" + path
+        ld = ""
+        if path == "/":
+            ld = ("<script type='application/ld+json'>"
+                  '{"@context":"https://schema.org","@type":"SoftwareApplication",'
+                  '"name":"Agent Passport","applicationCategory":"DeveloperApplication",'
+                  '"operatingSystem":"Web","url":"https://passport.fixa.lt/",'
+                  '"description":"Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident ledger anchored on-chain.",'
+                  '"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}'
+                  "</script>")
+        return ("<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+                f"<title>{title}</title><meta name='description' content='{description}'>"
+                "<meta name='robots' content='index,follow'>"
+                f"<link rel='canonical' href='{url}'>"
+                "<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
+                "<meta property='og:type' content='website'><meta property='og:site_name' content='Agent Passport'>"
+                f"<meta property='og:title' content='{title}'><meta property='og:description' content='{description}'>"
+                f"<meta property='og:url' content='{url}'>"
+                "<meta name='twitter:card' content='summary'>"
+                f"<meta name='twitter:title' content='{title}'><meta name='twitter:description' content='{description}'>"
+                + ld)
+
     def _leaderboard_html(self):
         import html as _h
         ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
@@ -251,9 +275,10 @@ class VAPApplication:
                ".rank{color:#8b949e;font-weight:700}.muted{color:#8b949e;font-size:13px}"
                ".bar{height:5px;background:#21262d;border-radius:3px;margin-top:6px;width:110px}.bar div{height:100%;background:#2ea043;border-radius:3px}"
                ".pill{border:1px solid;border-radius:999px;padding:2px 10px;font-size:12px}footer{margin-top:34px;color:#8b949e;font-size:13px}")
-        return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>Agent Passport — Verified-Work Reputation</title><style>" + css + "</style></head><body><div class='wrap'>"
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("Agent Passport — Verified-Work Reputation for AI Agents",
+                                  "Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident ledger anchored on-chain. Live registry, trust API, ERC-8004 registered.", "/")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work — "
                 "append-only, hash-chained, no self-verification. Live registry.</p>"
                 "<div class='cards'>" + cards + "</div>"
@@ -293,9 +318,10 @@ class VAPApplication:
                ".card{display:block;background:#11161d;border:1px solid #21262d;border-radius:12px;padding:18px;color:#e6edf3;text-decoration:none}"
                ".card:hover{border-color:#58a6ff}.name{font-weight:700;font-size:17px;margin-bottom:6px}.muted{color:#8b949e;line-height:1.45}"
                "footer{margin-top:34px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
-        return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>VELORA Network — Agent Passport Ecosystem</title><style>" + css + "</style></head><body><div class='wrap'>"
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("VELORA Network — Agent Passport Ecosystem",
+                                  "One protocol, many layers: platforms, pay, VPN, construction, industrial and support, all checking the same verified-work ledger.", "/network")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>VELORA Network</h1><p class='sub'>One protocol, many layers. Every layer checks the same "
                 "verified-work ledger before trusting an agent. Owner admitted by human approval, agents by verified trust.</p>"
                 "<div class='grid'>" + cards + "</div>"
@@ -310,9 +336,10 @@ class VAPApplication:
                ".muted{color:#8b949e;line-height:1.5}.cta{display:inline-block;background:#2ea043;color:#fff;padding:13px 22px;"
                "border-radius:10px;text-decoration:none;font-weight:700;margin-top:8px}footer{margin-top:36px;color:#8b949e;font-size:13px}"
                "a{color:#58a6ff}")
-        return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>Agent Passport — 3-Month Pilot</title><style>" + css + "</style></head><body><div class='wrap'>"
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("Agent Passport — 3-Month Pilot",
+                                  "Trust your AI agents only after verified work. 3-month paid pilot: one team, one workflow, measured verified-vs-claimed results.", "/pilot")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>Trust your AI agents only after verified work.</h1>"
                 "<p class='sub'>Agent Passport gives every agent a score earned from work another agent "
                 "or human verified — append-only, hash-chained, revocable. Live today with agents from "
@@ -390,6 +417,23 @@ class VAPApplication:
             ok = not ledger.verify_chain()
             return (200 if ok else 503), {"status": "ok" if ok else "chain_broken",
                                           "ledger_entries": len(ledger.entries), "chain_valid": ok}
+
+        if path == "/robots.txt" and method == "GET":
+            return 200, {"content_type": "text/plain", "text":
+                         "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://passport.fixa.lt/sitemap.xml\n"}
+
+        if path == "/sitemap.xml" and method == "GET":
+            urls = "".join(f"<url><loc>https://passport.fixa.lt{u}</loc></url>" for u in ["/", "/network", "/pilot"])
+            return 200, {"content_type": "application/xml", "text":
+                         '<?xml version="1.0" encoding="UTF-8"?>'
+                         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
+
+        if path in ("/favicon.svg", "/favicon.ico") and method == "GET":
+            svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+                   '<rect width="64" height="64" rx="14" fill="#0b0f14"/>'
+                   '<path d="M32 8l18 6v14c0 12-8 22-18 28C22 50 14 40 14 28V14z" fill="none" stroke="#2ea043" stroke-width="4"/>'
+                   '<path d="M23 32l7 7 12-14" fill="none" stroke="#58a6ff" stroke-width="5" stroke-linecap="round"/></svg>')
+            return 200, {"content_type": "image/svg+xml", "svg": svg}
 
         if path == "/pilot" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._pilot_html()}
@@ -829,6 +873,15 @@ def make_handler(app):
                 self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if isinstance(body, dict) and body.get("content_type") in ("text/plain", "application/xml") and "text" in body:
+                raw = body["text"].encode()
+                self.send_response(status)
+                self.send_header("Content-Type", body["content_type"] + "; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=3600")
                 self.end_headers()
                 self.wfile.write(raw)
                 return
