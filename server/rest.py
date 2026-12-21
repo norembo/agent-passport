@@ -193,9 +193,10 @@ class VAPApplication:
             except Exception:
                 continue
             aid = pp.get("agent_id", f.stem)
-            rep = reputation(aid, ledger)
-            rows.append((rep["score"], aid, pp.get("provider", ""), rep["level"],
-                         rep["verified_tasks"], pp.get("status", "")))
+            resp = self._passport_response(aid) or {}
+            rep = resp.get("reputation", {})
+            rows.append((rep.get("score", 50.0), aid, pp.get("provider", ""), rep.get("level", ""),
+                         rep.get("verified_tasks", 0), pp.get("status", "")))
         rows.sort(reverse=True)
         trs = "".join(
             f"<tr><td>{i+1}</td><td><a href='/v1/trust/{_h.escape(a)}'>{_h.escape(a)}</a></td>"
@@ -209,7 +210,7 @@ class VAPApplication:
                 "a{color:#58a6ff}table{width:100%;border-collapse:collapse}th,td{padding:10px 8px;text-align:left;border-bottom:1px solid #223}"
                 "th{color:#8b949e;font-weight:600}.sub{color:#8b949e}</style></head><body>"
                 "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work. "
-                f"Ledger entries: {len(ledger.entries)} · chain valid: {ledger.verify_chain()}</p>"
+                f"Ledger entries: {len(ledger.entries)} · chain valid: {not ledger.verify_chain()}</p>"
                 "<table><tr><th>#</th><th>Agent</th><th>Provider</th><th>Score</th><th>Level</th><th>Verified</th><th>Status</th></tr>"
                 + trs + "</table><p class='sub'>API: <a href='/v1/stats'>/v1/stats</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></p></body></html>")
