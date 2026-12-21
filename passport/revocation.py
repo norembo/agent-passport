@@ -27,7 +27,7 @@ def _entry_hash(entry):
 
 class RevocationLedger:
     def __init__(self, entries=None):
-        self.entries = entries or []
+        self.entries = list(entries) if entries else []
 
     def is_revoked(self, agent_id):
         return any(e["agent_id"] == agent_id for e in self.entries)
@@ -46,6 +46,9 @@ class RevocationLedger:
         }
         entry["hash"] = _entry_hash(entry)
         key = serialization.load_pem_private_key(private_key_pem, password=None)
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("private key must be Ed25519")
         entry["signature"] = {
             "algorithm": "ed25519",
             "value": base64.b64encode(key.sign(_canonical(
@@ -66,21 +69,28 @@ class RevocationLedger:
                 problems.append(f"entry {i}: prev_hash mismatch")
             if _entry_hash(e) != e.get("hash"):
                 problems.append(f"entry {i}: hash mismatch")
-            if e["agent_id"] in seen:
+            if e.get("type") != "passport.revoke":
+                problems.append(f"entry {i}: bad type")
+            if e.get("agent_id") in seen:
                 problems.append(f"entry {i}: duplicate revocation")
-            seen.add(e["agent_id"])
-            if authority_public_keys is not None and e["authority"] not in authority_public_keys:
-                problems.append(f"entry {i}: unknown authority {e['authority']}")
-            if authority_public_keys and e["authority"] in authority_public_keys:
+            seen.add(e.get("agent_id"))
+            if authority_public_keys is not None and e.get("authority") not in authority_public_keys:
+                problems.append(f"entry {i}: unknown authority {e.get('authority')}")
+            if e.get("signature", {}).get("algorithm") != "ed25519":
+                problems.append(f"entry {i}: bad signature algorithm")
+            if authority_public_keys and e.get("authority") in authority_public_keys:
                 from cryptography.hazmat.primitives import serialization
                 from cryptography.exceptions import InvalidSignature
                 pub = serialization.load_pem_public_key(
                     authority_public_keys[e["authority"]])
+                from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+                if not isinstance(pub, Ed25519PublicKey):
+                    problems.append(f"entry {i}: authority key not Ed25519"); prev = e.get("hash"); continue
                 body = {k: v for k, v in e.items() if k != "signature"}
                 try:
                     pub.verify(base64.b64decode(e["signature"]["value"]),
                                _canonical(body).encode())
-                except InvalidSignature:
+                except Exception:
                     problems.append(f"entry {i}: bad signature")
             prev = e.get("hash")
         return problems
