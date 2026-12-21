@@ -3,7 +3,9 @@
 The REST layer depends on this small repository interface rather than SQLite
 specific SQL. A future PostgreSQL adapter can implement the same methods.
 """
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 from datetime import datetime, timezone, timedelta
@@ -97,6 +99,11 @@ class SQLiteStore:
                     expires_at REAL NOT NULL, PRIMARY KEY(namespace, identity, nonce)
                 );
                 CREATE INDEX IF NOT EXISTS idx_replay_nonces_expiry ON replay_nonces(expires_at);
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key_hash TEXT PRIMARY KEY, plan TEXT NOT NULL, label TEXT,
+                    rate_per_minute INTEGER NOT NULL DEFAULT 600,
+                    created_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT
+                );
             """)
             self._conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, _now()))
 
@@ -342,3 +349,45 @@ class SQLiteStore:
     def agent_history(self, agent_id):
         rows = self._conn.execute("SELECT * FROM tasks WHERE created_by=? OR assigned_worker=? ORDER BY created_at", (agent_id, agent_id)).fetchall()
         return [self._task(r) for r in rows]
+
+
+    # --- Pro API keys: plaintext shown once, only SHA-256 hash stored ---
+    def create_api_key(self, plan="pro", label=None, rate_per_minute=600):
+        if plan not in ("pro", "team"):
+            raise ValueError("plan must be pro or team")
+        rate = max(1, min(int(rate_per_minute), 10000))
+        plaintext = "ap_live_" + secrets.token_urlsafe(32)
+        key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO api_keys(key_hash,plan,label,rate_per_minute,created_at) VALUES(?,?,?,?,?)",
+                (key_hash, plan, (label or "")[:120], rate, _now()))
+            self._audit("admin", "api_key.create", "api_key", key_hash[:12], {"plan": plan})
+        return plaintext, {"plan": plan, "label": label, "rate_per_minute": rate,
+                           "key_prefix": plaintext[:12]}
+
+    def verify_api_key(self, plaintext):
+        if not isinstance(plaintext, str) or not plaintext.startswith("ap_live_"):
+            return None
+        key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
+        row = self._conn.execute(
+            "SELECT plan,label,rate_per_minute,created_at,revoked_at FROM api_keys WHERE key_hash=?",
+            (key_hash,)).fetchone()
+        if not row or row["revoked_at"]:
+            return None
+        with self._lock:
+            self._conn.execute("UPDATE api_keys SET last_used_at=? WHERE key_hash=?",
+                               (_now(), key_hash))
+        return {"plan": row["plan"], "label": row["label"],
+                "rate_per_minute": row["rate_per_minute"],
+                "created_at": row["created_at"], "key_hash": key_hash}
+
+    def revoke_api_key(self, plaintext):
+        if not isinstance(plaintext, str):
+            return False
+        key_hash = hashlib.sha256(plaintext.encode()).hexdigest()
+        with self._lock:
+            changed = self._conn.execute(
+                "UPDATE api_keys SET revoked_at=? WHERE key_hash=? AND revoked_at IS NULL",
+                (_now(), key_hash)).rowcount
+        return changed == 1

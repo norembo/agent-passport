@@ -44,6 +44,8 @@ class VAPApplication:
         self.tasks = {}
         self.lock = threading.RLock()
         self.enrollment_token = os.getenv("VELORA_ENROLLMENT_TOKEN")
+        self.admin_token = os.getenv("VELORA_ADMIN_TOKEN")
+        self._api_key_windows = {}  # key_hash -> (window_start, count)
 
     def close(self):
         self.store.close()
@@ -407,6 +409,9 @@ class VAPApplication:
             ("GET", "/v1/revocations", "Public revocation register"),
             ("POST", "/v1/revoke", "Signed revocation (self or authority, fail-closed)"),
             ("GET", "/v1/ledger/verify", "Verify the hash-chained ledger"),
+            ("GET", "/v1/status", "Registry, chain, billing and API-key status"),
+            ("POST", "/v1/billing/checkout", "Stripe checkout link for Pro/Team (placeholder until billing is configured)"),
+            ("GET", "/v1/api-keys/me", "Pro API key plan + rate limit (X-API-Key header, hashed at rest)"),
         ]
         trs = "".join(f"<tr><td><code>{m}</code></td><td><code>{u}</code></td><td>{d}</td></tr>" for m,u,d in rows)
         return ("<!DOCTYPE html><html lang='en'><head>"
@@ -423,6 +428,44 @@ class VAPApplication:
                 "<footer><a href='/'>Dashboard</a> · <a href='/pricing'>Pricing</a> · <a href='/network'>Network</a></footer>"
                 "</div></body></html>")
 
+
+    def _status_data(self):
+        ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+        ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+        chain_valid = not ledger.verify_chain()
+        billing_configured = bool(os.getenv("STRIPE_CHECKOUT_URL_PRO") or os.getenv("STRIPE_CHECKOUT_URL_TEAM"))
+        return {"status": "ok" if chain_valid else "degraded", "service": "agent-passport",
+                "version": "1.1", "chain_valid": chain_valid,
+                "ledger_entries": len(ledger.entries),
+                "billing": "configured" if billing_configured else "placeholder_not_configured",
+                "api_keys": "enabled_hashed_rate_limited",
+                "checked_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")}
+
+    def _status_html(self):
+        d = self._status_data()
+        rows = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in d.items())
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("Agent Passport — Status",
+                                  "Live status: registry, ledger chain, billing and API keys.", "/status")
+                + "<style>body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+                  ".wrap{max-width:760px;margin:0 auto;padding:48px 18px}table{width:100%;border-collapse:collapse}"
+                  "td{border-bottom:1px solid #21262d;padding:10px 8px}td:first-child{color:#8b949e}"
+                  "a{color:#58a6ff}</style></head><body><div class='wrap'>"
+                "<h1>Status</h1><table>" + rows + "</table>"
+                "<p><a href='/'>Dashboard</a> · <a href='/pricing'>Pricing</a> · <a href='/docs'>API docs</a></p>"
+                "</div></body></html>")
+
+    def _api_key_rate_ok(self, key_hash, rate_per_minute):
+        now = time.time()
+        with self.lock:
+            start, count = self._api_key_windows.get(key_hash, (now, 0))
+            if now - start >= 60:
+                start, count = now, 0
+            if count >= rate_per_minute:
+                self._api_key_windows[key_hash] = (start, count)
+                return False, count
+            self._api_key_windows[key_hash] = (start, count + 1)
+            return True, count + 1
 
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
@@ -489,7 +532,7 @@ class VAPApplication:
                          "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://passport.fixa.lt/sitemap.xml\n"}
 
         if path == "/sitemap.xml" and method == "GET":
-            urls = "".join(f"<url><loc>https://passport.fixa.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs"])
+            urls = "".join(f"<url><loc>https://passport.fixa.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status"])
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
@@ -512,6 +555,55 @@ class VAPApplication:
 
         if path == "/docs" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._docs_html()}
+
+        if path == "/status" and method == "GET":
+            return 200, {"content_type": "text/html", "html": self._status_html()}
+
+        if path == "/v1/status" and method == "GET":
+            data = self._status_data()
+            return (200 if data["chain_valid"] else 503), data
+
+        if path == "/v1/billing/checkout" and method == "POST":
+            plan = str((payload or {}).get("plan", "pro")).lower()
+            if plan not in ("pro", "team"):
+                return 400, {"error": "invalid_plan", "plans": ["pro", "team"]}
+            # Honest placeholder: no Stripe keys in code. Owner sets a
+            # Stripe Payment Link URL in env when billing goes live.
+            url = os.getenv("STRIPE_CHECKOUT_URL_" + plan.upper(), "")
+            if not url.startswith("https://"):
+                return 503, {"error": "billing_not_configured", "plan": plan,
+                             "message": "Billing is being set up; no card is charged here. "
+                                        "Contact us to onboard.",
+                             "contact": "thinker-holdups-6n@icloud.com"}
+            return 200, {"plan": plan, "checkout_url": url}
+
+        if path == "/v1/api-keys" and method == "POST":
+            if not self.admin_token:
+                return 503, {"error": "admin_not_configured",
+                             "message": "Set VELORA_ADMIN_TOKEN on the server to issue Pro keys."}
+            supplied = (headers or {}).get("Authorization", "")
+            if not hmac.compare_digest(supplied, "Bearer " + self.admin_token):
+                return 403, {"error": "forbidden"}
+            try:
+                plaintext, meta = self.store.create_api_key(
+                    plan=str((payload or {}).get("plan", "pro")).lower(),
+                    label=(payload or {}).get("label"),
+                    rate_per_minute=(payload or {}).get("rate_per_minute", 600))
+            except (ValueError, TypeError) as exc:
+                return 400, {"error": "invalid_input", "message": str(exc)}
+            return 201, {"api_key": plaintext, **meta,
+                         "note": "Shown once. Only its SHA-256 hash is stored."}
+
+        if path == "/v1/api-keys/me" and method == "GET":
+            record = self.store.verify_api_key((headers or {}).get("X-API-Key", ""))
+            if not record:
+                return 401, {"error": "invalid_api_key"}
+            ok, used = self._api_key_rate_ok(record["key_hash"], record["rate_per_minute"])
+            if not ok:
+                return 429, {"error": "rate_limited", "rate_per_minute": record["rate_per_minute"]}
+            return 200, {"plan": record["plan"], "label": record["label"],
+                         "rate_per_minute": record["rate_per_minute"],
+                         "used_this_minute": used, "created_at": record["created_at"]}
 
         if path == "/v1/stats" and method == "GET":
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
