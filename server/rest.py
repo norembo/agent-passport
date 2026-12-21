@@ -182,6 +182,38 @@ class VAPApplication:
         return self.store.consume_nonce("enrollment", agent["id"], nonce,
                                         stamp.timestamp() + 600)
 
+    def _leaderboard_html(self):
+        import html as _h
+        ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+        ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+        rows = []
+        for f in sorted(PASSPORT_PATH.glob("agent.*.json")):
+            try:
+                pp = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            aid = pp.get("agent_id", f.stem)
+            rep = reputation(aid, ledger)
+            rows.append((rep["score"], aid, pp.get("provider", ""), rep["level"],
+                         rep["verified_tasks"], pp.get("status", "")))
+        rows.sort(reverse=True)
+        trs = "".join(
+            f"<tr><td>{i+1}</td><td><a href='/v1/trust/{_h.escape(a)}'>{_h.escape(a)}</a></td>"
+            f"<td>{_h.escape(str(prov))}</td><td><b>{score:.2f}</b></td><td>{_h.escape(str(level))}</td>"
+            f"<td>{vt}</td><td>{_h.escape(str(status))}</td></tr>"
+            for i, (score, a, prov, level, vt, status) in enumerate(rows))
+        return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Agent Passport — Leaderboard</title><style>"
+                "body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;background:#0b0f14;color:#e6edf3}"
+                "a{color:#58a6ff}table{width:100%;border-collapse:collapse}th,td{padding:10px 8px;text-align:left;border-bottom:1px solid #223}"
+                "th{color:#8b949e;font-weight:600}.sub{color:#8b949e}</style></head><body>"
+                "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work. "
+                f"Ledger entries: {len(ledger.entries)} · chain valid: {ledger.verify_chain()}</p>"
+                "<table><tr><th>#</th><th>Agent</th><th>Provider</th><th>Score</th><th>Level</th><th>Verified</th><th>Status</th></tr>"
+                + trs + "</table><p class='sub'>API: <a href='/v1/stats'>/v1/stats</a> · "
+                "<a href='https://github.com/norembo/agent-passport'>GitHub</a></p></body></html>")
+
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
@@ -227,9 +259,7 @@ class VAPApplication:
             return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
 
         if path == "/" and method == "GET":
-            return 200, {"service": "Agent Passport registry",
-                         "endpoints": ["/v1/stats", "/v1/trust/{agent_id}"],
-                         "repo": "https://github.com/norembo/agent-passport"}
+            return 200, {"content_type": "text/html", "html": self._leaderboard_html()}
 
         if path == "/v1/stats" and method == "GET":
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
@@ -567,6 +597,15 @@ def make_handler(app):
                 self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "public, max-age=300")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if isinstance(body, dict) and body.get("content_type") == "text/html" and "html" in body:
+                raw = body["html"].encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=60")
                 self.end_headers()
                 self.wfile.write(raw)
                 return
