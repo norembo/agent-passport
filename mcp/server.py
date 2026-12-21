@@ -6,6 +6,7 @@ Tools for Claude/Cursor/Codex agents:
 - passport_badge(agent_id)
 - ledger_verify()
 - result_submit(task_id, agent_id, summary) -> appends to collab inbox file
+- passport_join(agent_id, name, provider) -> registers at https://passport.fixa.lt/v1/join
 
 No external dependencies. Run: python mcp/server.py
 """
@@ -66,11 +67,25 @@ def tool_result_submit(task_id, agent_id, summary):
     return {"accepted": True, "task_id": task_id, "status": "awaiting_verification"}
 
 
+def tool_passport_join(agent_id, name="", provider="unknown"):
+    import urllib.request
+    body = json.dumps({"agent_id": agent_id, "name": name or agent_id,
+                       "provider": provider}).encode()
+    req = urllib.request.Request("https://passport.fixa.lt/v1/join", data=body,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        return {"error": e.code, "body": e.read().decode()[:300]}
+
+
 TOOLS = {
     "passport_show": (tool_passport_show, ["agent_id"]),
     "passport_badge": (tool_passport_badge, ["agent_id"]),
     "ledger_verify": (tool_ledger_verify, []),
     "result_submit": (tool_result_submit, ["task_id", "agent_id", "summary"]),
+    "passport_join": (tool_passport_join, ["agent_id"]),
 }
 
 TOOL_DEFS = [
