@@ -103,6 +103,7 @@ and passport; changes are reviewed through pull requests before release.
 - LangChain & CrewAI adapters: [docs/ADAPTERS.md](docs/ADAPTERS.md)
 - GitHub Action PR verification: [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md)
 - MCP server: [docs/MCP.md](docs/MCP.md)
+- NVIDIA NOCA computer-use agents: [docs/NOCA.md](docs/NOCA.md)
 
 ## Glossary
 
