@@ -55,3 +55,9 @@ matters.
    shown by the Passport API/dashboard.
 4. Later: ERC-8004 identity registration for agents, validation data
    served from the Agent Passport ledger.
+
+## First testnet anchor (2026-12-21)
+
+Ledger root `8560b924…` (18 entries) anchored on Base Sepolia:
+tx `0x75f75d1b3233a29cc76a5888f74d5ea3614cf980623468c2b7b8da4d8d57713e`
+https://sepolia.basescan.org/tx/0x75f75d1b3233a29cc76a5888f74d5ea3614cf980623468c2b7b8da4d8d57713e
