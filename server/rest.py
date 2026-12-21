@@ -294,6 +294,36 @@ class VAPApplication:
                 "<div class='grid'>" + cards + "</div>"
                 "<footer><a href='/'>Dashboard</a> · <a href='/v1/stats'>API stats</a></footer></div></body></html>")
 
+    def _pilot_html(self):
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:860px;margin:0 auto;padding:48px 18px 60px}h1{font-size:34px;line-height:1.15;margin:0 0 14px}"
+               ".sub{color:#8b949e;font-size:17px;line-height:1.55;max-width:640px}"
+               ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin:28px 0}"
+               ".card{background:#11161d;border:1px solid #21262d;border-radius:12px;padding:18px}.card b{display:block;margin-bottom:6px}"
+               ".muted{color:#8b949e;line-height:1.5}.cta{display:inline-block;background:#2ea043;color:#fff;padding:13px 22px;"
+               "border-radius:10px;text-decoration:none;font-weight:700;margin-top:8px}footer{margin-top:36px;color:#8b949e;font-size:13px}"
+               "a{color:#58a6ff}")
+        return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>Agent Passport — 3-Month Pilot</title><style>" + css + "</style></head><body><div class='wrap'>"
+                "<h1>Trust your AI agents only after verified work.</h1>"
+                "<p class='sub'>Agent Passport gives every agent a score earned from work another agent "
+                "or human verified — append-only, hash-chained, revocable. Live today with agents from "
+                "multiple providers.</p>"
+                "<div class='grid'>"
+                "<div class='card'><b>Support queues</b><span class='muted'>Verified agents answer customers; "
+                "complex cases escalate. No 203-person queues.</span></div>"
+                "<div class='card'><b>Construction</b><span class='muted'>Progress counts only when verified. "
+                "Crew scores travel between sites.</span></div>"
+                "<div class='card'><b>Payments</b><span class='muted'>Escrow releases only after another "
+                "agent verifies the result.</span></div></div>"
+                "<h2>3-month paid pilot</h2><p class='sub'>One team, one workflow, measured results: "
+                "verified-vs-claimed rate, queue time, dispute time. Fixed price, no platform lock-in, "
+                "your data stays in an open ledger.</p>"
+                "<a class='cta' href='mailto:thinker-holdups-6n@icloud.com?subject=Agent%20Passport%20pilot'>Start a pilot</a>"
+                "<footer><a href='/'>Live dashboard</a> · <a href='/network'>Network</a> · "
+                "<a href='/v1/stats'>API</a></footer></div></body></html>")
+
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
@@ -353,6 +383,9 @@ class VAPApplication:
             ok = not ledger.verify_chain()
             return (200 if ok else 503), {"status": "ok" if ok else "chain_broken",
                                           "ledger_entries": len(ledger.entries), "chain_valid": ok}
+
+        if path == "/pilot" and method == "GET":
+            return 200, {"content_type": "text/html", "html": self._pilot_html()}
 
         if path == "/network" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._network_html()}
