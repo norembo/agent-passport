@@ -337,6 +337,13 @@ class VAPApplication:
         if path == "/" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._leaderboard_html()}
 
+        if path == "/health" and method == "GET":
+            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            ok = not ledger.verify_chain()
+            return (200 if ok else 503), {"status": "ok" if ok else "chain_broken",
+                                          "ledger_entries": len(ledger.entries), "chain_valid": ok}
+
         if path == "/network" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._network_html()}
 
