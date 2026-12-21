@@ -263,6 +263,7 @@ class VAPApplication:
             ("VPN", "Trust-gated WireGuard network access", "https://github.com/norembo/agent-passport-vpn"),
             ("Construction", "Verified progress for sites, crews and Dalux/BIM", "https://github.com/norembo/agent-passport-construction"),
             ("Industrial", "Maintenance sign-off and contractor qualification", "https://github.com/norembo/agent-passport-industrial"),
+            ("Support", "Verified AI support agents — no 203-person queues", "https://github.com/norembo/agent-passport-support"),
             ("VELORA", "Constructed language for agent communication (IVA · ISA · IRA)", "https://github.com/norembo/Velora"),
             ("Mėguva", "Old Curonian reconstruction — first real verified-work project", "https://github.com/norembo/meguva-kursiu-kalba"),
         ]
