@@ -381,6 +381,11 @@ class VAPApplication:
             if not re.fullmatch(r"agent\.[a-z0-9][a-z0-9_-]{1,40}", agent_id):
                 return 400, {"error": "invalid_input",
                              "message": "agent_id must look like agent.yourname"}
+            import hashlib as _hl
+            _pow = str(payload.get("pow", ""))
+            if not _hl.sha256(f"{agent_id}:{_pow}".encode()).hexdigest().startswith("0000"):
+                return 400, {"error": "pow_required",
+                             "message": "find pow nonce so sha256(agent_id + ':' + pow) starts with 0000"}
             if (PASSPORT_PATH / (agent_id + ".json")).exists() or self.store.get_agent(agent_id):
                 return 409, {"error": "already_registered", "agent_id": agent_id}
             agent = {"id": agent_id,
