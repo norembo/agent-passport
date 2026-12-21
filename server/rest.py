@@ -21,7 +21,7 @@ from vap import Bus, Registry, validate_agent, validate, verify_ed25519
 from storage import SQLiteStore
 PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
-from passport import is_frozen, Ledger, reputation, promoted_trust_level
+from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
 from assign import assign_verifier
 
@@ -73,6 +73,10 @@ class VAPApplication:
             value = default
         return max(0, min(value, maximum))
 
+    @staticmethod
+    def _ledger_path():
+        return Path(os.getenv("VELORA_LEDGER_PATH", str(PASSPORT_PATH.parent / "ledger.jsonl")))
+
     def _passport_response(self, agent_id):
         path = PASSPORT_PATH / (agent_id + ".json")
         if path.exists():
@@ -89,7 +93,7 @@ class VAPApplication:
                         "public_key": {"algorithm": "none", "key": None},
                         "trust_level": "unverified", "status": agent.get("status", "active"),
                         "created_at": agent.get("created_at", ""), "endpoints": []}
-        ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+        ledger_path = self._ledger_path()
         ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
         chain_errors = ledger.verify_chain()
         if chain_errors:
@@ -428,6 +432,8 @@ class VAPApplication:
             ("POST", "/v1/claims", "Evaluate an insurance claim against verified score"),
             ("GET", "/v1/revocations", "Public revocation register"),
             ("POST", "/v1/revoke", "Signed revocation (self or authority, fail-closed)"),
+            ("POST", "/v1/dispute", "Challenge a verified outcome; system assigns a different re-verifier"),
+            ("POST", "/v1/dispute/resolve", "Assigned auditor upholds or overturns; overturn slashes worker + verifier"),
             ("GET", "/v1/ledger/verify", "Verify the hash-chained ledger"),
             ("GET", "/v1/status", "Registry, chain, billing and API-key status"),
             ("POST", "/v1/billing/checkout", "Stripe checkout link for Pro/Team (placeholder until billing is configured)"),
@@ -673,7 +679,7 @@ class VAPApplication:
             if not task_id or not worker:
                 return 400, {"error": "invalid_input",
                              "message": "task_id and worker query params required"}
-            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            ledger_path = self._ledger_path()
             ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
             if ledger.verify_chain():
                 return 503, {"error": "reputation_unavailable"}
@@ -829,6 +835,113 @@ class VAPApplication:
                 return 409, {"error": "duplicate_task", "task_id": task_id}
             return 201, {"task_id": task_id, "status": "awaiting_verification",
                          "next": "another agent verifies; score grows only after verify"}
+
+
+        if path == "/v1/dispute" and method == "POST":
+            challenger = str(payload.get("challenger", "")).strip().lower()
+            reason = str(payload.get("reason", "")).strip()[:2000]
+            entry_id = str(payload.get("entry_id", "")).strip()
+            task_id = str(payload.get("task_id", "")).strip()
+            if not challenger or not reason or not (entry_id or task_id):
+                return 400, {"error": "invalid_input", "message": "challenger, reason and entry_id or task_id required"}
+            ledger_path = self._ledger_path()
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            if ledger.verify_chain():
+                return 503, {"error": "reputation_unavailable"}
+            original = next((e for e in ledger.entries if e.get("type") == "task_outcome"
+                             and e.get("outcome") == "verified"
+                             and ((entry_id and e.get("entry_id") == entry_id)
+                                  or (task_id and e.get("task_id") == task_id))), None)
+            if not original:
+                return 404, {"error": "verified_entry_not_found"}
+            if challenger in (original.get("worker"), original.get("verifier")):
+                return 403, {"error": "forbidden", "message": "worker/verifier cannot dispute own outcome"}
+            for t in self.store.list_tasks(action="dispute.reverify", limit=100):
+                if (t.get("payload") or {}).get("original_entry_id") == original["entry_id"] and t.get("status") == "published":
+                    return 409, {"error": "dispute_already_open", "dispute_id": t["id"]}
+            if any(e.get("evidence", {}).get("overturns") == original["entry_id"] for e in ledger.entries):
+                return 409, {"error": "already_overturned"}
+            dispute_id = "dispute-" + uuid.uuid4().hex[:16]
+            code, assign = self.dispatch("GET", "/v1/assign-verifier",
+                {"task_id": [dispute_id], "worker": [original["worker"]],
+                 "submitter": [challenger], "result_hash": [original.get("hash", "")]}, {})
+            auditor = None
+            if code == 200:
+                auditor = next((a for a in assign.get("eligible", [])
+                                if a not in (original["worker"], original["verifier"], challenger)), None)
+            if not auditor:
+                return 503, {"error": "no_eligible_auditor", "message": "dispute waits; never self-verified"}
+            task = {"id": dispute_id, "action": "dispute.reverify", "created_by": challenger,
+                    "assigned_agent": auditor,
+                    "payload": {"original_entry_id": original["entry_id"], "task_id": original["task_id"],
+                                "worker": original["worker"], "verifier": original["verifier"],
+                                "challenger": challenger, "reason": reason, "auditor": auditor}}
+            with self.lock:
+                if not self.store.get_agent(challenger):
+                    self.store.register_agent({"id": challenger, "name": challenger,
+                                               "provider": "unknown", "status": "active"})
+                self.store.create_task(task)
+            return 201, {"dispute_id": dispute_id, "status": "awaiting_reverification",
+                         "assigned_auditor": auditor, "worker": original["worker"],
+                         "verifier": original["verifier"], "original_entry_id": original["entry_id"],
+                         "next": "assigned auditor POSTs /v1/dispute/resolve with verdict upheld|overturned"}
+
+        if path == "/v1/dispute/resolve" and method == "POST":
+            dispute_id = str(payload.get("dispute_id", "")).strip()
+            auditor = str(payload.get("auditor", "")).strip().lower()
+            verdict = str(payload.get("verdict", "")).strip().lower()
+            if not dispute_id or not auditor or verdict not in ("upheld", "overturned"):
+                return 400, {"error": "invalid_input", "message": "dispute_id, auditor, verdict upheld|overturned required"}
+            task = self.store.get_task(dispute_id)
+            if not task or task.get("action") != "dispute.reverify":
+                return 404, {"error": "dispute_not_found"}
+            info = task.get("payload") or {}
+            if auditor != info.get("auditor"):
+                return 403, {"error": "forbidden", "message": "only the assigned auditor may resolve"}
+            if task.get("status") != "published":
+                return 409, {"error": "dispute_already_resolved", "status": task.get("status")}
+            ledger_path = self._ledger_path()
+            with self.lock:
+                ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+                if ledger.verify_chain():
+                    return 503, {"error": "reputation_unavailable"}
+                original = next((e for e in ledger.entries if e.get("entry_id") == info.get("original_entry_id")), None)
+                if not original:
+                    return 404, {"error": "verified_entry_not_found"}
+                if any(e.get("evidence", {}).get("overturns") == original["entry_id"] for e in ledger.entries):
+                    return 409, {"error": "already_overturned"}
+                before = {a: self.dispatch("GET", f"/v1/trust/{a}", {}, {})[1].get("score")
+                          for a in (original["worker"], original["verifier"])}
+                penalties = []
+                if verdict == "overturned":
+                    # Worker loses credit; careless verifier is slashed.
+                    # History is never rewritten: penalties are new entries.
+                    penalties.append(ledger._append({
+                        "type": "task_outcome", "task_id": original["task_id"] + ":audit-worker",
+                        "worker": original["worker"], "verifier": auditor,
+                        "action": "dispute_overturned", "outcome": "failed",
+                        "complexity": original.get("complexity") or 1, "on_time": None,
+                        "quality": 0.0,
+                        "evidence": {"overturns": original["entry_id"], "dispute_id": dispute_id,
+                                     "reason": info.get("reason")}})["entry_id"])
+                    penalties.append(slash_verifier(ledger, original, auditor,
+                                                    info.get("reason", ""))["entry_id"])
+                    tmp = ledger_path.with_suffix(".jsonl.tmp")
+                    tmp.write_text(ledger.to_jsonl(), encoding="utf-8")
+                    tmp.replace(ledger_path)
+                try:
+                    self.store.claim_task_by_id(auditor, dispute_id)
+                    self.store.finish_task(dispute_id, auditor,
+                                           result={"verdict": verdict, "penalties": penalties})
+                except Exception:
+                    pass
+                after = {a: self.dispatch("GET", f"/v1/trust/{a}", {}, {})[1].get("score")
+                         for a in (original["worker"], original["verifier"])}
+            return 200, {"dispute_id": dispute_id, "verdict": verdict,
+                         "worker": original["worker"], "verifier": original["verifier"],
+                         "auditor": auditor, "penalty_entries": penalties,
+                         "scores_before": before, "scores_after": after,
+                         "ledger_entries": len(ledger.entries)}
 
         if path.startswith("/v1/insurance/") and method == "GET":
             def insurance_premium(score, verified, coverage):
