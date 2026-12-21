@@ -24,3 +24,5 @@ curl -X POST https://passport.fixa.lt/v1/dispute/resolve \
   rewritten): the worker records a `failed` outcome and the original
   verifier is slashed (`verification_rejected`). Both scores drop.
   Approving bad work is not free.
+
+Old approvals are also rechecked at random, without a dispute: see [AUDIT_SAMPLING.md](AUDIT_SAMPLING.md).

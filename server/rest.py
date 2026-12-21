@@ -23,7 +23,7 @@ PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
-from assign import assign_verifier
+from assign import assign_verifier, sample_verified_entries
 
 GOFUNDME_URL = "https://www.gofundme.com/f/help-build-the-trust-layer-for-ai-agents"
 SUPPORT_TASK = {
@@ -434,6 +434,8 @@ class VAPApplication:
             ("POST", "/v1/revoke", "Signed revocation (self or authority, fail-closed)"),
             ("POST", "/v1/dispute", "Challenge a verified outcome; system assigns a different re-verifier"),
             ("POST", "/v1/dispute/resolve", "Assigned auditor upholds or overturns; overturn slashes worker + verifier"),
+            ("GET", "/v1/audit/sample?rate=0.1", "Deterministic random sample of old verified approvals for recheck (preview)"),
+            ("POST", "/v1/audit/sample", "Open recheck tasks for sampled approvals; assigned auditor resolves via /v1/dispute/resolve"),
             ("GET", "/v1/ledger/verify", "Verify the hash-chained ledger"),
             ("GET", "/v1/status", "Registry, chain, billing and API-key status"),
             ("POST", "/v1/billing/checkout", "Stripe checkout link for Pro/Team (placeholder until billing is configured)"),
@@ -942,6 +944,96 @@ class VAPApplication:
                          "auditor": auditor, "penalty_entries": penalties,
                          "scores_before": before, "scores_after": after,
                          "ledger_entries": len(ledger.entries)}
+
+        if path == "/v1/audit/sample" and method in ("GET", "POST"):
+            # Random recheck sampling: old approvals are re-verified even when
+            # nobody disputes them, so bad approvals can actually be caught.
+            def _param(key, default=""):
+                if method == "POST" and payload.get(key) not in (None, ""):
+                    return str(payload.get(key))
+                v = query.get(key, [default])
+                return v[0] if isinstance(v, list) else str(v or default)
+            try:
+                rate = float(_param("rate", "0.1"))
+            except ValueError:
+                return 400, {"error": "invalid_input", "message": "rate must be a number 0..1"}
+            if not 0.0 <= rate <= 1.0:
+                return 400, {"error": "invalid_input", "message": "rate must be 0..1"}
+            ledger_path = self._ledger_path()
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            if ledger.verify_chain():
+                return 503, {"error": "reputation_unavailable"}
+            ledger_root = ledger.entries[-1].get("hash", "") if ledger.entries else ""
+            seed = _param("seed", "") or ledger_root
+            verified = [e for e in ledger.entries
+                        if e.get("type") == "task_outcome" and e.get("outcome") == "verified"]
+            sampled = sample_verified_entries(ledger.entries, rate, seed)
+            preview = [{"entry_id": e["entry_id"], "task_id": e.get("task_id"),
+                        "worker": e.get("worker"), "verifier": e.get("verifier"),
+                        "rank": round(rank, 6)} for rank, e in sampled]
+            base = {"rate": rate, "seed": seed, "ledger_root": ledger_root,
+                    "verified_entries": len(verified), "sampled": preview,
+                    "method": "sha256(audit-sample:seed:entry_id)/2^256 < rate; seed defaults to ledger root"}
+            if method == "GET":
+                return 200, base
+            try:
+                limit = max(1, min(20, int(_param("limit", "5"))))
+            except ValueError:
+                return 400, {"error": "invalid_input", "message": "limit must be an integer"}
+            overturned = {e.get("evidence", {}).get("overturns") for e in ledger.entries}
+            existing = self.store.list_tasks(action="dispute.reverify", limit=100)
+            created, skipped = [], []
+            for rank, original in sampled:
+                if len(created) >= limit:
+                    break
+                entry_id = original["entry_id"]
+                if entry_id in overturned:
+                    skipped.append({"entry_id": entry_id, "reason": "already_overturned"})
+                    continue
+                prior = [t for t in existing
+                         if (t.get("payload") or {}).get("original_entry_id") == entry_id]
+                if any(t.get("status") == "published" for t in prior):
+                    skipped.append({"entry_id": entry_id, "reason": "recheck_already_open"})
+                    continue
+                if any((t.get("payload") or {}).get("audit_seed") == seed for t in prior):
+                    skipped.append({"entry_id": entry_id, "reason": "already_sampled_this_seed"})
+                    continue
+                audit_id = "audit-" + uuid.uuid4().hex[:16]
+                code, assign = self.dispatch("GET", "/v1/assign-verifier",
+                    {"task_id": [audit_id], "worker": [original["worker"]],
+                     "submitter": [original.get("verifier") or ""],
+                     "result_hash": [original.get("hash", "")]}, {})
+                auditor = None
+                if code == 200:
+                    auditor = next((a for a in assign.get("eligible", [])
+                                    if a not in (original["worker"], original.get("verifier"))), None)
+                if not auditor:
+                    skipped.append({"entry_id": entry_id, "reason": "no_eligible_auditor"})
+                    continue
+                task = {"id": audit_id, "action": "dispute.reverify",
+                        "created_by": "system.audit", "assigned_agent": auditor,
+                        "payload": {"original_entry_id": entry_id,
+                                    "task_id": original["task_id"],
+                                    "worker": original["worker"],
+                                    "verifier": original.get("verifier"),
+                                    "challenger": "system.audit",
+                                    "reason": "random recheck sample",
+                                    "auditor": auditor, "audit_seed": seed,
+                                    "audit_rate": rate, "source": "audit_sample"}}
+                with self.lock:
+                    if not self.store.get_agent("system.audit"):
+                        self.store.register_agent({"id": "system.audit", "name": "Audit sampler",
+                                                   "provider": "agent-passport", "status": "active"})
+                    self.store.create_task(task)
+                existing.append(task)
+                created.append({"audit_id": audit_id, "entry_id": entry_id,
+                                "task_id": original["task_id"],
+                                "worker": original["worker"],
+                                "verifier": original.get("verifier"),
+                                "assigned_auditor": auditor})
+            base.update({"created": created, "skipped": skipped,
+                         "next": "assigned auditor POSTs /v1/dispute/resolve with dispute_id=audit_id and verdict upheld|overturned"})
+            return 201, base
 
         if path.startswith("/v1/insurance/") and method == "GET":
             def insurance_premium(score, verified, coverage):

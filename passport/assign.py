@@ -66,3 +66,30 @@ def assign_verifier(task_id, worker, candidates, ledger_root, result_hash="",
             f"{seed}:{c['agent_id']}".encode("utf-8")).hexdigest())
     assigned = ranked[0] if ranked else None
     return assigned, seed, [c["agent_id"] for c in ranked]
+
+
+def sample_rank(entry_id, seed):
+    """Deterministic pseudo-random rank in [0, 1) for audit sampling."""
+    digest = hashlib.sha256(f"audit-sample:{seed}:{entry_id}".encode("utf-8")).hexdigest()
+    return int(digest, 16) / float(1 << 256)
+
+
+def sample_verified_entries(entries, rate, seed):
+    """Pick verified outcomes for random recheck, deterministically.
+
+    An entry is sampled when sample_rank(entry_id, seed) < rate. With the
+    ledger root as seed, nobody can know in advance which old approvals will
+    be rechecked, and anyone can recompute the sample afterwards from public
+    data. Returns [(rank, entry), ...] sorted by rank.
+    """
+    rate = max(0.0, min(1.0, float(rate)))
+    picked = []
+    for e in entries:
+        if e.get("type") != "task_outcome" or e.get("outcome") != "verified":
+            continue
+        if not e.get("entry_id"):
+            continue
+        rank = sample_rank(e["entry_id"], seed)
+        if rank < rate:
+            picked.append((rank, e))
+    return sorted(picked, key=lambda pair: pair[0])
