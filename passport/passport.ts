@@ -61,8 +61,15 @@ const MAX_SAFE_INTEGER = 9007199254740991;
 
 function canonicalNumber(value: number): string {
   if (!Number.isFinite(value)) throw new Error("canonical: non-finite number");
-  if (Number.isInteger(value) && Math.abs(value) <= MAX_SAFE_INTEGER)
+  if (Number.isInteger(value)) {
+    // F-03: unsafe integers are rejected, matching Python. JSON text
+    // 9007199254740993 already rounded to ...992 on parse, and 1e21
+    // is integer-valued; hashing either would diverge from Python,
+    // which rejects the exact integer.
+    if (Math.abs(value) > MAX_SAFE_INTEGER)
+      throw new Error("canonical: integer outside safe range");
     return String(value); // also normalizes -0 -> "0"
+  }
   const expText = value.toExponential(); // shortest digits, e.g. 1.23e-7
   const [mantissa, expPart] = expText.split("e");
   const exponent = parseInt(expPart, 10);
@@ -336,6 +343,23 @@ function authorizedBootstrapWeights(
   return out;
 }
 
+// Exact subject an operator must sign for appendOutcome (F-02):
+// every reputation-affecting / immutable field, with the same
+// defaults appendOutcome applies. `evidence` is the caller evidence
+// before the operator_authorization marker is added to the entry.
+export function appendOutcomeSubject(opts: {
+  task_id: string; worker: string; verifier: string; action: string;
+  outcome: string; complexity?: number; on_time?: boolean | null;
+  quality?: number | null; evidence?: Record<string, unknown>;
+  timestamp?: string;
+}): Record<string, unknown> {
+  return { task_id: opts.task_id, worker: opts.worker,
+    verifier: opts.verifier, action: opts.action, outcome: opts.outcome,
+    complexity: opts.complexity ?? 1, on_time: opts.on_time ?? null,
+    quality: opts.quality ?? null, evidence: { ...(opts.evidence ?? {}) },
+    timestamp: opts.timestamp ?? null };
+}
+
 export interface LedgerOptions {
   operatorPublicKeys?: Record<string, string>;
   // Explicit unsafe test/demo-only mode; production must not set it.
@@ -395,10 +419,11 @@ export class Ledger {
     timestamp?: string; operatorAuthorization?: any;
   }): LedgerEntry {
     // F-02 privileged operator write; agents use appendFromVapVerify.
+    // Authorization must cover the FULL payload (appendOutcomeSubject):
+    // tampering with action/complexity/on_time/quality/evidence/
+    // timestamp after signing is rejected.
     const operator = this.requireOperator(opts.operatorAuthorization,
-      "ledger.append_outcome", { task_id: opts.task_id,
-        worker: opts.worker, verifier: opts.verifier,
-        outcome: opts.outcome });
+      "ledger.append_outcome", appendOutcomeSubject(opts));
     if (operator) opts = { ...opts, evidence: { ...(opts.evidence ?? {}),
       operator_authorization: { operator,
         scope: "ledger.append_outcome" } } };

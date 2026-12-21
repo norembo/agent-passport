@@ -11,9 +11,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "passport"))
-from passport import (Ledger, analyze_collusion, canonical,
-                      dynamic_verifier_weights, promoted_trust_level,
-                      reputation, sign_bootstrap_authorization,
+from passport import (Ledger, analyze_collusion, append_outcome_subject,
+                      canonical, dynamic_verifier_weights,
+                      promoted_trust_level, reputation,
+                      sign_bootstrap_authorization,
                       sign_operator_authorization, sign_verify_message)
 
 NOW = "2026-12-21T12:00:00Z"
@@ -138,8 +139,10 @@ class AppendOutcomeAuthorizationTests(unittest.TestCase):
     def setUp(self):
         self.priv, self.pub = make_key()
         self.trusted = {"operator.test": self.pub}
-        self.subject = {"task_id": "t-1", "worker": "agent.worker",
-                        "verifier": "agent.judge", "outcome": "verified"}
+        # F-02: subject is the FULL payload append() writes below.
+        self.subject = append_outcome_subject(
+            "t-1", "agent.worker", "agent.judge", "check", "verified",
+            complexity=2)
 
     def auth(self, **kw):
         return sign_operator_authorization(
@@ -191,6 +194,32 @@ class AppendOutcomeAuthorizationTests(unittest.TestCase):
                             expires_at="2020-01-02T00:00:00Z")
         with self.assertRaises(ValueError):
             self.append(self.ledger(), expired)
+
+    def test_tampered_payload_after_signing_rejected(self):
+        # Regression (independent audit F-02): changing any
+        # reputation-affecting field after the operator signed must
+        # be rejected, not silently recorded.
+        auth = self.auth()
+        base = dict(task_id="t-1", worker="agent.worker",
+                    verifier="agent.judge", action="check",
+                    outcome="verified", complexity=2, on_time=None,
+                    quality=None, evidence=None, timestamp=None)
+        tampered = [
+            {"complexity": 5}, {"quality": 1.0}, {"action": "other"},
+            {"on_time": True}, {"evidence": {"note": "forged"}},
+            {"timestamp": "2020-01-01T00:00:00Z"},
+            {"outcome": "failed"},
+        ]
+        for change in tampered:
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    self.ledger().append_outcome(
+                        **{**base, **change},
+                        operator_authorization=auth)
+        # Untampered payload still accepted exactly once.
+        entry = self.ledger().append_outcome(
+            **base, operator_authorization=auth)
+        self.assertEqual(entry["complexity"], 2)
 
     def test_vap_path_needs_no_operator(self):
         verifier_priv, verifier_pub = make_key()
@@ -269,12 +298,17 @@ class CanonicalJsonTests(unittest.TestCase):
                 self.assertEqual(
                     hashlib.sha256(result.encode("utf-8")).hexdigest(),
                     vector["sha256"])
+        for vector in data["reject_vectors"]:
+            with self.subTest(reject=vector["name"]):
+                with self.assertRaises(ValueError):
+                    canonical(vector["value"])
 
     def test_edge_cases(self):
         self.assertEqual(canonical(1), canonical(1.0))
         self.assertEqual(canonical(-0.0), "0")
         self.assertEqual(canonical({"b": 1, "a": 2}), '{"a":2,"b":1}')
-        for bad in (float("nan"), float("inf"), 2 ** 60, {1: "x"},
+        for bad in (float("nan"), float("inf"), 2 ** 60,
+                    9007199254740993, 1e21, 1e20, {1: "x"},
                     b"bytes", {1, 2}):
             with self.assertRaises(ValueError):
                 canonical(bad)

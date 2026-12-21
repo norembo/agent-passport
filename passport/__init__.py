@@ -1,6 +1,7 @@
 """Agent Passport: identity and reputation for AI agents."""
 from .passport import (  # noqa: F401
     Ledger,
+    append_outcome_subject,
     analyze_collusion,
     canonical,
     create_passport,

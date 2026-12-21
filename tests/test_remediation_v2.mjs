@@ -4,9 +4,9 @@ import assert from "node:assert";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
-  Ledger, analyzeCollusion, canonical, dynamicVerifierWeights,
-  reputation, signBootstrapAuthorization, signOperatorAuthorization,
-  signVerifyMessage,
+  Ledger, analyzeCollusion, appendOutcomeSubject, canonical,
+  dynamicVerifierWeights, reputation, signBootstrapAuthorization,
+  signOperatorAuthorization, signVerifyMessage,
 } from "../passport/passport.ts";
 
 const NOW = "2026-12-21T12:00:00Z";
@@ -25,8 +25,15 @@ check("canonical shared vectors", () => {
     assert.equal(createHash("sha256").update(result, "utf-8").digest("hex"),
                  vector.sha256, vector.name);
   }
+  for (const vector of data.reject_vectors)
+    assert.throws(() => canonical(vector.value), undefined, vector.name);
   assert.equal(canonical(1), canonical(1.0));
   assert.equal(canonical(-0), "0");
+  // F-03 regression: unsafe / integer-valued large numbers throw,
+  // matching Python (9007199254740993 parses rounded to ...992).
+  assert.throws(() => canonical(9007199254740993));
+  assert.throws(() => canonical(1e21));
+  assert.throws(() => canonical(1e20));
   assert.throws(() => canonical(NaN));
   assert.throws(() => canonical(Infinity));
   assert.throws(() => canonical(undefined));
@@ -85,17 +92,19 @@ const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const priv = privateKey.export({ type: "pkcs8", format: "pem" });
 const pub = publicKey.export({ type: "spki", format: "pem" });
 const trusted = { "operator.test": pub };
-const subject = { task_id: "t-1", worker: "agent.worker",
-                  verifier: "agent.judge", outcome: "verified" };
+// F-02: subject is the FULL payload appendOutcome writes below.
+const payload = { task_id: "t-1", worker: "agent.worker",
+                  verifier: "agent.judge", action: "check",
+                  outcome: "verified" };
+const subject = appendOutcomeSubject(payload);
 check("unauthorized appendOutcome rejected, authorized accepted", () => {
   const ledger = Ledger.genesis(undefined,
     { operatorPublicKeys: trusted });
-  assert.throws(() => ledger.appendOutcome({ ...subject, action: "check" }));
-  assert.throws(() => Ledger.genesis().appendOutcome(
-    { ...subject, action: "check" }));
+  assert.throws(() => ledger.appendOutcome({ ...payload }));
+  assert.throws(() => Ledger.genesis().appendOutcome({ ...payload }));
   const auth = signOperatorAuthorization(priv, "operator.test",
     "ledger.append_outcome", subject);
-  const entry = ledger.appendOutcome({ ...subject, action: "check",
+  const entry = ledger.appendOutcome({ ...payload,
     operatorAuthorization: auth });
   assert.equal(entry.outcome, "verified");
   assert.equal(entry.evidence.operator_authorization.operator,
@@ -103,8 +112,27 @@ check("unauthorized appendOutcome rejected, authorized accepted", () => {
   const expired = signOperatorAuthorization(priv, "operator.test",
     "ledger.append_outcome", subject,
     "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z");
-  assert.throws(() => ledger.appendOutcome({ ...subject, task_id: "t-2",
-    action: "check", operatorAuthorization: expired }));
+  assert.throws(() => ledger.appendOutcome({ ...payload, task_id: "t-2",
+    operatorAuthorization: expired }));
+});
+check("tampered payload after operator signing rejected", () => {
+  // Regression (independent audit F-02), TS parity with Python.
+  const auth = signOperatorAuthorization(priv, "operator.test",
+    "ledger.append_outcome", subject);
+  const tampered = [{ complexity: 5 }, { quality: 1.0 },
+    { action: "other" }, { on_time: true },
+    { evidence: { note: "forged" } },
+    { timestamp: "2020-01-01T00:00:00Z" }, { outcome: "failed" }];
+  for (const change of tampered) {
+    const ledger = Ledger.genesis(undefined,
+      { operatorPublicKeys: trusted });
+    assert.throws(() => ledger.appendOutcome(
+      { ...payload, ...change, operatorAuthorization: auth }),
+      undefined, JSON.stringify(change));
+  }
+  const ledger = Ledger.genesis(undefined, { operatorPublicKeys: trusted });
+  assert.equal(ledger.appendOutcome(
+    { ...payload, operatorAuthorization: auth }).outcome, "verified");
 });
 check("VAP path needs no operator", () => {
   const passports = { "agent.judge": { agent_id: "agent.judge",

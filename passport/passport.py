@@ -50,7 +50,13 @@ def _canonical_number(value):
         return str(value)
     if not math.isfinite(value):
         raise ValueError("canonical: non-finite number")
-    if value == int(value) and abs(value) <= MAX_SAFE_INTEGER:
+    if value == int(value):
+        # Integral floats outside the safe range are rejected too
+        # (F-03): JSON text like 9007199254740993 parses to an exact
+        # int here but to a rounded float in JS; both must reject
+        # rather than hash different values. 1e21 / 1e20 likewise.
+        if abs(value) > MAX_SAFE_INTEGER:
+            raise ValueError("canonical: integer outside safe range")
         return str(int(value))  # also normalizes -0.0 -> "0"
     # Shortest round-trip digits via repr(), reformatted per spec.
     text = repr(value).lower()
@@ -389,7 +395,7 @@ def sign_operator_authorization(private_key_pem, operator_id, scope,
                                 subject=None, issued_at=None,
                                 expires_at=None):
     """Operator signs a scoped authorization. `subject` binds the exact
-    operation (e.g. task/worker/verifier/outcome, or the exact
+    operation (e.g. the full append_outcome_subject payload, or the exact
     bootstrap_weights map); a mismatched subject is rejected."""
     import base64
     from datetime import timedelta
@@ -479,6 +485,21 @@ def _authorized_bootstrap_weights(bootstrap_weights, bootstrap_authorization,
     return {a: min(1.0, max(VERIFIER_WEIGHT_FLOOR, float(w)))
             for a, w in bootstrap_weights.items()}
 
+def append_outcome_subject(task_id, worker, verifier, action, outcome,
+                           complexity=1, on_time=None, quality=None,
+                           evidence=None, timestamp=None):
+    """Exact subject an operator must sign for append_outcome (F-02):
+    every reputation-affecting / immutable field, with the same
+    defaults append_outcome applies, so signer and verifier agree.
+    `evidence` is the caller evidence before the operator_authorization
+    marker is added to the stored entry."""
+    return {"task_id": task_id, "worker": worker, "verifier": verifier,
+            "action": action, "outcome": outcome,
+            "complexity": complexity, "on_time": on_time,
+            "quality": quality, "evidence": dict(evidence or {}),
+            "timestamp": timestamp}
+
+
 # ---------------------------------------------------------------- ledger
 class Ledger:
     """Append-only hash-chain žurnalas. Įrašo pakeitimas atgaline data
@@ -563,16 +584,21 @@ class Ledger:
                        evidence=None, timestamp=None,
                        operator_authorization=None):
         """Privileged operator (scribe) write — F-02. Requires a signed
-        operator authorization for this exact task/worker/verifier/
-        outcome, verified against this ledger's trusted operator keys,
-        unless the ledger was explicitly created in unsafe test/demo
-        mode. Agents must use append_from_vap_verify() instead; there
+        operator authorization for the FULL immutable payload
+        (task/worker/verifier/action/outcome/complexity/on_time/
+        quality/evidence/timestamp), verified against this ledger's
+        trusted operator keys, unless the ledger was explicitly
+        created in unsafe test/demo mode. Tampering with any
+        reputation-affecting field after signing is rejected.
+        Agents must use append_from_vap_verify() instead; there
         is no unauthenticated production path to a task_outcome."""
+        evidence = dict(evidence or {})
         operator = self._require_operator(
             operator_authorization, "ledger.append_outcome",
-            {"task_id": task_id, "worker": worker, "verifier": verifier,
-             "outcome": outcome})
-        evidence = dict(evidence or {})
+            append_outcome_subject(
+                task_id, worker, verifier, action, outcome,
+                complexity=complexity, on_time=on_time, quality=quality,
+                evidence=evidence, timestamp=timestamp))
         if operator:
             evidence["operator_authorization"] = {
                 "operator": operator, "scope": "ledger.append_outcome"}

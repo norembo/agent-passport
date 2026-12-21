@@ -24,12 +24,17 @@ suites (`tests/test_remediation_v2.py`,
      as decimal integers. `1` and `1.0` both → `1`; `-0.0` → `0`.
      (JavaScript JSON parsers cannot distinguish these, so the spec
      must not either.)
-   - Integers outside the safe range are rejected.
+   - Integral values outside the safe range are rejected in both
+     implementations, including integer-valued floats such as
+     `1e20`/`1e21` and JSON integers like `9007199254740993` (which
+     JavaScript would otherwise silently round to `...992` while
+     Python sees the exact integer). Shared reject vectors live in
+     `passport/canonical_vectors.json` (`reject_vectors`).
    - Other finite floats use shortest round-trip decimal digits:
      fixed notation when the decimal exponent (position of the first
      significant digit) is in [−4, 16), otherwise scientific
      `d[.ddd]e±XX` with at least two exponent digits.
-     Examples: `0.85`, `0.0001`, `1e-05`, `1e+20`, `5e-324`.
+     Examples: `0.85`, `0.0001`, `1e-05`, `5e-324`.
 5. Encoding of the canonical text is UTF-8 before hashing/signing.
 
 ## Historical compatibility

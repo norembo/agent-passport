@@ -69,7 +69,8 @@ This is an intentional breaking change for unauthenticated writers.
 AP-CJSON-1 spec in `docs/CANONICAL_JSON.md`; identical Python and
 TypeScript implementations; shared vectors in
 `passport/canonical_vectors.json` (1 vs 1.0, −0.0, Unicode, escapes,
-nested, astral key order, 1e20, 1e-7, 5e-324, safe-integer max)
+nested, astral key order, 1e-7, 5e-324, safe-integer max, plus
+reject vectors for unsafe integers / integer-valued floats >2^53−1)
 asserted with SHA-256 in both suites. Historical ledger hashes are
 unchanged (asserted in tests). `passport/anchor.py` now delegates to
 the same canonical form. SDK/checkpoint/revocation helpers are a
