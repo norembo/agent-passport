@@ -226,6 +226,11 @@ class VAPApplication:
                              "message": "ledger integrity or registry data validation failed"}
             return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
 
+        if path == "/" and method == "GET":
+            return 200, {"service": "Agent Passport registry",
+                         "endpoints": ["/v1/stats", "/v1/trust/{agent_id}"],
+                         "repo": "https://github.com/norembo/agent-passport"}
+
         if path == "/v1/stats" and method == "GET":
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
             ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
