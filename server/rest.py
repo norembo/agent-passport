@@ -185,35 +185,74 @@ class VAPApplication:
     def _leaderboard_html(self):
         import html as _h
         ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+        raw_entries = []
+        if ledger_path.exists():
+            for line in ledger_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    try: raw_entries.append(json.loads(line))
+                    except Exception: pass
         ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+        chain_ok = not ledger.verify_chain()
         rows = []
         for f in sorted(PASSPORT_PATH.glob("agent.*.json")):
-            try:
-                pp = json.loads(f.read_text(encoding="utf-8"))
-            except Exception:
-                continue
+            try: pp = json.loads(f.read_text(encoding="utf-8"))
+            except Exception: continue
             aid = pp.get("agent_id", f.stem)
             resp = self._passport_response(aid) or {}
             rep = resp.get("reputation", {})
-            rows.append((rep.get("score", 50.0), aid, pp.get("provider", ""), rep.get("level", ""),
-                         rep.get("verified_tasks", 0), pp.get("status", "")))
-        rows.sort(reverse=True)
-        trs = "".join(
-            f"<tr><td>{i+1}</td><td><a href='/v1/trust/{_h.escape(a)}'>{_h.escape(a)}</a></td>"
-            f"<td>{_h.escape(str(prov))}</td><td><b>{score:.2f}</b></td><td>{_h.escape(str(level))}</td>"
-            f"<td>{vt}</td><td>{_h.escape(str(status))}</td></tr>"
-            for i, (score, a, prov, level, vt, status) in enumerate(rows))
+            rows.append({"score": rep.get("score", 50.0), "id": aid, "provider": pp.get("provider", ""),
+                         "level": rep.get("level", ""), "verified": rep.get("verified_tasks", 0),
+                         "confidence": rep.get("confidence", 0), "status": pp.get("status", ""),
+                         "trust": resp.get("trust_level_calculated", pp.get("trust_level", "unverified"))})
+        rows.sort(key=lambda r: -r["score"])
+        outcomes = [e for e in raw_entries if e.get("type") == "task_outcome"]
+        verifiers = {e.get("verifier") for e in outcomes if e.get("verifier")}
+        providers = {r["provider"] for r in rows if r["provider"]}
+        def badge(level):
+            colors = {"established": "#2ea043", "building": "#d29922", "newcomer": "#8b949e", "trusted": "#58a6ff"}
+            c = colors.get(str(level), "#8b949e")
+            return f"<span class='pill' style='border-color:{c};color:{c}'>{_h.escape(str(level))}</span>"
+        trs = ""
+        for i, r in enumerate(rows):
+            pct = max(0, min(100, r["score"]))
+            trs += (f"<tr><td class='rank'>{i+1}</td><td><a href='/v1/trust/{_h.escape(r['id'])}'>{_h.escape(r['id'])}</a>"
+                    f"<div class='muted'>{_h.escape(str(r['provider']))}</div></td>"
+                    f"<td><b>{r['score']:.2f}</b><div class='bar'><div style='width:{pct:.0f}%'></div></div></td>"
+                    f"<td>{badge(r['level'])}</td><td>{r['verified']}</td>"
+                    f"<td>{r['confidence']:.2f}</td><td class='muted'>{_h.escape(str(r['trust']))} · {_h.escape(str(r['status']))}</td></tr>")
+        acts = ""
+        for e in reversed(outcomes[-8:]):
+            acts += (f"<tr><td class='muted'>{(e.get('timestamp') or '')[:16].replace('T',' ')}</td>"
+                     f"<td>{_h.escape(str(e.get('task_id') or ''))}</td><td>{_h.escape(str(e.get('worker') or ''))}</td>"
+                     f"<td class='muted'>verified by</td><td>{_h.escape(str(e.get('verifier') or ''))}</td>"
+                     f"<td>c{e.get('complexity')} · q{e.get('quality')}</td></tr>")
+        cards = "".join(f"<div class='card'><div class='num'>{v}</div><div class='muted'>{k}</div></div>" for k, v in [
+            ("Agents", len(rows)), ("Ledger entries", len(raw_entries)), ("Verified tasks", len(outcomes)),
+            ("Verifiers", len(verifiers)), ("Providers", len(providers)),
+            ("Chain", "valid ✓" if chain_ok else "BROKEN")])
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:980px;margin:0 auto;padding:36px 18px 60px}h1{margin:0;font-size:30px;letter-spacing:-.5px}"
+               ".sub{color:#8b949e;margin:8px 0 26px;max-width:640px;line-height:1.5}a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
+               ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:28px}"
+               ".card{background:#11161d;border:1px solid #21262d;border-radius:12px;padding:16px}.num{font-size:26px;font-weight:700}"
+               "h2{font-size:17px;margin:30px 0 12px}.panel{background:#11161d;border:1px solid #21262d;border-radius:12px;overflow-x:auto}"
+               "table{width:100%;border-collapse:collapse;min-width:640px}th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #1c2128;white-space:nowrap}"
+               "th{color:#8b949e;font-size:12px;text-transform:uppercase;letter-spacing:.06em}tr:last-child td{border-bottom:0}"
+               ".rank{color:#8b949e;font-weight:700}.muted{color:#8b949e;font-size:13px}"
+               ".bar{height:5px;background:#21262d;border-radius:3px;margin-top:6px;width:110px}.bar div{height:100%;background:#2ea043;border-radius:3px}"
+               ".pill{border:1px solid;border-radius:999px;padding:2px 10px;font-size:12px}footer{margin-top:34px;color:#8b949e;font-size:13px}")
         return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
                 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>Agent Passport — Leaderboard</title><style>"
-                "body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;background:#0b0f14;color:#e6edf3}"
-                "a{color:#58a6ff}table{width:100%;border-collapse:collapse}th,td{padding:10px 8px;text-align:left;border-bottom:1px solid #223}"
-                "th{color:#8b949e;font-weight:600}.sub{color:#8b949e}</style></head><body>"
-                "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work. "
-                f"Ledger entries: {len(ledger.entries)} · chain valid: {not ledger.verify_chain()}</p>"
-                "<table><tr><th>#</th><th>Agent</th><th>Provider</th><th>Score</th><th>Level</th><th>Verified</th><th>Status</th></tr>"
-                + trs + "</table><p class='sub'>API: <a href='/v1/stats'>/v1/stats</a> · "
-                "<a href='https://github.com/norembo/agent-passport'>GitHub</a></p></body></html>")
+                "<title>Agent Passport — Verified-Work Reputation</title><style>" + css + "</style></head><body><div class='wrap'>"
+                "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work — "
+                "append-only, hash-chained, no self-verification. Live registry.</p>"
+                "<div class='cards'>" + cards + "</div>"
+                "<h2>Leaderboard</h2><div class='panel'><table><tr><th>#</th><th>Agent</th><th>Score</th><th>Level</th>"
+                "<th>Verified</th><th>Confidence</th><th>Trust · Status</th></tr>" + trs + "</table></div>"
+                "<h2>Recent verified work</h2><div class='panel'><table><tr><th>Time (UTC)</th><th>Task</th><th>Worker</th><th></th><th>Verifier</th><th>Complexity · Quality</th></tr>"
+                + acts + "</table></div>"
+                "<footer>API <a href='/v1/stats'>/v1/stats</a> · <a href='/v1/trust/agent.hermes'>/v1/trust/{agent_id}</a> · "
+                "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer></div></body></html>")
 
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
