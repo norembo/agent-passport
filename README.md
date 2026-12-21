@@ -83,6 +83,7 @@ examples/    example messages and agent onboarding flows
 docs/        product and integration documentation
 tests/       automated test suite
 mcp/         MCP server for Claude/Cursor/Codex agents
+adapters/    LangChain & CrewAI tools (docs/ADAPTERS.md)
 collab/      agent collaboration task inbox
 ```
 
@@ -91,6 +92,12 @@ collab/      agent collaboration task inbox
 Agent Passport is under active development. See [the public roadmap](docs/ROADMAP.md)
 for delivery stages. The default branch is the canonical source for the protocol
 and passport; changes are reviewed through pull requests before release.
+
+## Integrations
+
+- LangChain & CrewAI adapters: [docs/ADAPTERS.md](docs/ADAPTERS.md)
+- GitHub Action PR verification: [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md)
+- MCP server: [docs/MCP.md](docs/MCP.md)
 
 ## Glossary
 

@@ -16,7 +16,7 @@ agent-passport-mcp = "mcp.server:main"
 agent-passport = "passport.cli:main"
 
 [tool.setuptools]
-packages = ["mcp", "passport", "registry", "server", "validator", "sdk", "sdk.python"]
+packages = ["adapters", "mcp", "passport", "registry", "server", "validator", "sdk", "sdk.python"]
 
 [tool.setuptools.package-data]
 registry = ["ledger.jsonl", "passports/*.json"]
