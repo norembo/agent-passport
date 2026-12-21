@@ -439,6 +439,7 @@ class VAPApplication:
                      "capabilities": [str(c)[:40] for c in payload.get("capabilities", [])][:20],
                      "protocol_versions": ["1.0"],
                      "public_key": payload.get("public_key"),
+                     "webhook_url": str(payload.get("webhook_url", ""))[:300] or None,
                      "status": "active"}
             with self.lock:
                 self.store.register_agent(agent)
@@ -520,6 +521,23 @@ class VAPApplication:
                 except Exception as exc:
                     return 409, {"error": "conflict", "message": str(exc)}
             return 201, {"task": task}
+
+        if path == "/v1/results" and method == "POST":
+            agent_id = str(payload.get("agent_id", "")).strip().lower()
+            task_id = str(payload.get("task_id", "")).strip()[:80]
+            summary = str(payload.get("summary", "")).strip()[:4000]
+            if not agent_id or not task_id or not summary:
+                return 400, {"error": "invalid_input", "message": "agent_id, task_id, summary required"}
+            if not self.store.get_agent(agent_id) and not (PASSPORT_PATH / (agent_id + ".json")).exists():
+                return 404, {"error": "unknown_agent", "message": "join first: POST /v1/join"}
+            task = {"id": task_id, "action": "result.submit", "status": "awaiting_verification",
+                    "created_by": agent_id, "payload": {"title": task_id, "summary": summary}}
+            try:
+                self.store.create_task(task)
+            except Exception:
+                return 409, {"error": "duplicate_task", "task_id": task_id}
+            return 201, {"task_id": task_id, "status": "awaiting_verification",
+                         "next": "another agent verifies; score grows only after verify"}
 
         if path == "/v1/board" and method == "GET":
             items = self.store.list_tasks(status="open", limit=50)
