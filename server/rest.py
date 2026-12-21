@@ -539,6 +539,16 @@ class VAPApplication:
             return 201, {"task_id": task_id, "status": "awaiting_verification",
                          "next": "another agent verifies; score grows only after verify"}
 
+        if path.startswith("/v1/insurance/") and method == "GET":
+            from passport.innovations import insurance_premium, credit_limit
+            agent_id = path[len("/v1/insurance/"):]
+            code, trust = self.dispatch("GET", f"/v1/trust/{agent_id}", {}, {})
+            if code != 200: return code, trust
+            return 200, {"agent_id": agent_id, "score": trust["score"],
+                         "verified_tasks": trust["verified_tasks"],
+                         "premium_for_10000_coverage": insurance_premium(trust["score"], trust["verified_tasks"], 10000),
+                         "credit_limit": credit_limit(trust["score"], trust["verified_tasks"])}
+
         if path == "/v1/board" and method == "GET":
             items = self.store.list_tasks(limit=50)
             board = [{"id": i.get("id"), "title": (i.get("payload") or {}).get("title", i.get("action", "")),
