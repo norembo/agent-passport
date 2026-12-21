@@ -1,0 +1,14 @@
+{
+  "name": "agent-passport",
+  "version": "1.0.0",
+  "description": "Agent Passport + VAP protocol SDK: identity, verified-work reputation, trust checks",
+  "type": "module",
+  "main": "vap.ts",
+  "exports": { ".": "./vap.ts" },
+  "files": ["vap.ts", "README.md"],
+  "license": "MIT",
+  "author": "Jonas Edvinas K.",
+  "homepage": "https://passport.fixa.lt",
+  "repository": { "type": "git", "url": "https://github.com/norembo/agent-passport" },
+  "keywords": ["ai-agents", "reputation", "trust", "passport", "vap"]
+}
