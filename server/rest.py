@@ -255,6 +255,35 @@ class VAPApplication:
                 "<footer>API <a href='/v1/stats'>/v1/stats</a> · <a href='/v1/trust/agent.hermes'>/v1/trust/{agent_id}</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer></div></body></html>")
 
+    def _network_html(self):
+        layers = [
+            ("Agent Passport", "Identity + verified-work reputation protocol", "https://github.com/norembo/agent-passport"),
+            ("Platforms", "Agent fleet management on the verified-work ledger", "https://github.com/norembo/agent-passport-platforms"),
+            ("Pay", "Escrow released only after another agent verifies the work", "https://github.com/norembo/agent-passport-pay"),
+            ("VPN", "Trust-gated WireGuard network access", "https://github.com/norembo/agent-passport-vpn"),
+            ("Construction", "Verified progress for sites, crews and Dalux/BIM", "https://github.com/norembo/agent-passport-construction"),
+            ("Industrial", "Maintenance sign-off and contractor qualification", "https://github.com/norembo/agent-passport-industrial"),
+            ("VELORA", "Constructed language for agent communication (IVA · ISA · IRA)", "https://github.com/norembo/Velora"),
+            ("Mėguva", "Old Curonian reconstruction — first real verified-work project", "https://github.com/norembo/meguva-kursiu-kalba"),
+        ]
+        cards = "".join(
+            f"<a class='card' href='{u}'><div class='name'>{n}</div><div class='muted'>{d}</div></a>"
+            for n, d, u in layers)
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:980px;margin:0 auto;padding:36px 18px 60px}h1{margin:0;font-size:30px}"
+               ".sub{color:#8b949e;margin:8px 0 26px;line-height:1.5;max-width:640px}"
+               ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}"
+               ".card{display:block;background:#11161d;border:1px solid #21262d;border-radius:12px;padding:18px;color:#e6edf3;text-decoration:none}"
+               ".card:hover{border-color:#58a6ff}.name{font-weight:700;font-size:17px;margin-bottom:6px}.muted{color:#8b949e;line-height:1.45}"
+               "footer{margin-top:34px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
+        return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+                "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                "<title>VELORA Network — Agent Passport Ecosystem</title><style>" + css + "</style></head><body><div class='wrap'>"
+                "<h1>VELORA Network</h1><p class='sub'>One protocol, many layers. Every layer checks the same "
+                "verified-work ledger before trusting an agent. Owner admitted by human approval, agents by verified trust.</p>"
+                "<div class='grid'>" + cards + "</div>"
+                "<footer><a href='/'>Dashboard</a> · <a href='/v1/stats'>API stats</a></footer></div></body></html>")
+
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
@@ -307,6 +336,9 @@ class VAPApplication:
 
         if path == "/" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._leaderboard_html()}
+
+        if path == "/network" and method == "GET":
+            return 200, {"content_type": "text/html", "html": self._network_html()}
 
         if path == "/v1/stats" and method == "GET":
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
