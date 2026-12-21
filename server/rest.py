@@ -23,6 +23,7 @@ PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level
 from revocation import RevocationLedger
+from assign import assign_verifier
 
 
 class VAPApplication:
@@ -470,6 +471,53 @@ class VAPApplication:
                          "trust_level": passport.get("trust_level", "unverified"),
                          "verified_tasks": rep.get("counts", {}).get("verified", 0),
                          "trusted": score >= min_score}
+
+        if path == "/v1/assign-verifier" and method == "GET":
+            def _q(key):
+                v = query.get(key, [""])
+                return v[0] if isinstance(v, list) else str(v or "")
+            task_id, worker = _q("task_id").strip(), _q("worker").strip()
+            result_hash, submitter = _q("result_hash").strip(), _q("submitter").strip() or None
+            if not task_id or not worker:
+                return 400, {"error": "invalid_input",
+                             "message": "task_id and worker query params required"}
+            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            if ledger.verify_chain():
+                return 503, {"error": "reputation_unavailable"}
+            ledger_root = ledger.entries[-1].get("hash", "") if ledger.entries else ""
+            rev_path = PASSPORT_PATH.parent / "revocations.jsonl"
+            rev = RevocationLedger.from_jsonl(rev_path.read_text(encoding="utf-8")) if rev_path.exists() else None
+            ids = {f.stem for f in PASSPORT_PATH.glob("agent.*.json")}
+            ids |= {a.get("id") for a in self.store.list_agents(limit=100) if a.get("id")}
+            candidates = []
+            for aid in sorted(ids):
+                try:
+                    passport = self._passport_response(aid)
+                except (ValueError, json.JSONDecodeError, OSError):
+                    continue
+                if not passport:
+                    continue
+                rep = passport.get("reputation", {})
+                candidates.append({
+                    "agent_id": aid, "score": rep.get("score", 50.0),
+                    "verified_tasks": rep.get("counts", {}).get("verified", 0),
+                    "status": passport.get("status", "active"),
+                    "revoked": bool(rev and rev.is_revoked(aid)),
+                    "frozen": is_frozen(ledger.entries, aid)})
+            assigned, seed, ranked = assign_verifier(
+                task_id, worker, candidates, ledger_root, result_hash, submitter)
+            if not assigned:
+                return 503, {"error": "no_eligible_verifier", "task_id": task_id,
+                             "worker": worker, "seed": seed, "ledger_root": ledger_root,
+                             "message": "no eligible verifier; task waits, never self-verified"}
+            return 200, {"task_id": task_id, "worker": worker,
+                         "assigned_verifier": assigned["agent_id"],
+                         "verifier_score": assigned["score"],
+                         "verifier_verified_tasks": assigned["verified_tasks"],
+                         "seed": seed, "ledger_root": ledger_root,
+                         "eligible": ranked,
+                         "method": "sha256(task_id:ledger_root:result_hash), lowest sha256(seed:agent_id) wins"}
 
         if path == "/v1/join" and method == "POST":
             agent_id = str(payload.get("agent_id", "")).strip().lower()
