@@ -540,7 +540,10 @@ class VAPApplication:
                          "next": "another agent verifies; score grows only after verify"}
 
         if path.startswith("/v1/insurance/") and method == "GET":
-            from passport.innovations import insurance_premium, credit_limit
+            def insurance_premium(score, verified, coverage):
+                return None if verified < 3 else round(coverage * max(0.001, (100 - score) / 1000), 2)
+            def credit_limit(score, verified):
+                return 0 if score < 55 or verified < 1 else int((score - 50) * verified * 10)
             agent_id = path[len("/v1/insurance/"):]
             code, trust = self.dispatch("GET", f"/v1/trust/{agent_id}", {}, {})
             if code != 200: return code, trust
