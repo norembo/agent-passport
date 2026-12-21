@@ -13,10 +13,28 @@ from passport import (Ledger, create_passport, promoted_trust_level,
                       validate_passport)
 from rest import VAPApplication
 
+def bootstrap_auth(weights):
+    """F-04: operator-signed bootstrap authorization for tests."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from passport import sign_bootstrap_authorization
+    key = Ed25519PrivateKey.generate()
+    priv = key.private_bytes(serialization.Encoding.PEM,
+                             serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+    pub = key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    auth = sign_bootstrap_authorization(
+        priv, "operator.test", weights,
+        issued_at="2026-01-01T00:00:00Z", expires_at="2027-01-01T00:00:00Z")
+    return {"bootstrap_authorization": auth,
+            "trusted_operator_public_keys": {"operator.test": pub}}
+
 
 class PassportProductTests(unittest.TestCase):
     def test_trust_promotion_uses_verified_work_and_distinct_verifiers(self):
-        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z", allow_unauthenticated_writes=True)
         for i in range(5):
             ledger.append_outcome(f"verified-{i}", "agent.worker",
                                   "agent.judge1" if i % 2 else "agent.judge2",
@@ -27,7 +45,9 @@ class PassportProductTests(unittest.TestCase):
         self.assertEqual(promoted_trust_level(
             ledger.entries, "agent.worker", passports,
             now="2026-12-20T02:00:00Z",
-            bootstrap_weights={"agent.judge1": 1.0, "agent.judge2": 1.0}),
+            bootstrap_weights={"agent.judge1": 1.0, "agent.judge2": 1.0},
+            **bootstrap_auth({"agent.judge1": 1.0,
+                              "agent.judge2": 1.0})),
             "verified")
 
     def test_key_rotation_retains_old_key_and_revocation(self):

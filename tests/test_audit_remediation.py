@@ -48,13 +48,32 @@ def msg(verifier="agent.hermes", worker="agent.muse", task="task-1"):
             "verified": True, "task": {"id": task, "action": "check"}}
 
 
+def bootstrap_auth(weights):
+    """F-04: operator-signed bootstrap authorization for tests."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from passport import sign_bootstrap_authorization
+    key = Ed25519PrivateKey.generate()
+    priv = key.private_bytes(serialization.Encoding.PEM,
+                             serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+    pub = key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    auth = sign_bootstrap_authorization(
+        priv, "operator.test", weights,
+        issued_at="2026-01-01T00:00:00Z", expires_at="2027-01-01T00:00:00Z")
+    return {"bootstrap_authorization": auth,
+            "trusted_operator_public_keys": {"operator.test": pub}}
+
+
 class VerifierAuthTests(unittest.TestCase):
     def setUp(self):
         self.priv, self.pub = make_key()
         self.passports = {"agent.hermes": passport("agent.hermes", self.pub)}
 
     def test_valid_signature_accepted(self):
-        ledger = Ledger.genesis()
+        ledger = Ledger.genesis(allow_unauthenticated_writes=True)
         entry = ledger.append_from_vap_verify(
             sign_verify_message(msg(), self.priv), passports=self.passports)
         self.assertEqual(entry["outcome"], "verified")
@@ -62,13 +81,13 @@ class VerifierAuthTests(unittest.TestCase):
 
     def test_unsigned_rejected(self):
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 msg(), passports=self.passports)
 
     def test_forged_signature_rejected(self):
         other_priv, _ = make_key()
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 sign_verify_message(msg(), other_priv),
                 passports=self.passports)
 
@@ -77,31 +96,31 @@ class VerifierAuthTests(unittest.TestCase):
         signed["verified"] = False
         signed["to"] = "agent.evil"
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 signed, passports=self.passports)
 
     def test_unregistered_verifier_rejected(self):
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 sign_verify_message(msg("agent.ghost"), self.priv),
                 passports=self.passports)
 
     def test_no_key_passport_rejected(self):
         pp = {"agent.hermes": passport("agent.hermes", None, algorithm="none")}
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 sign_verify_message(msg(), self.priv), passports=pp)
 
     def test_revoked_and_inactive_rejected(self):
         signed = sign_verify_message(msg(), self.priv)
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 signed, passports=self.passports,
                 revoked_agents={"agent.hermes"})
         pp = {"agent.hermes": passport("agent.hermes", self.pub,
                                        status="suspended")}
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(signed, passports=pp)
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(signed, passports=pp)
 
     def test_revoked_key_history_rejected(self):
         pp = {"agent.hermes": dict(
@@ -109,20 +128,20 @@ class VerifierAuthTests(unittest.TestCase):
             key_history=[{"key_id": "k1", "key": self.pub,
                           "status": "revoked"}])}
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 sign_verify_message(msg(), self.priv), passports=pp)
 
     def test_wrong_algorithm_rejected(self):
         signed = sign_verify_message(msg(), self.priv)
         signed["signature"]["algorithm"] = "hmac-sha256"
         with self.assertRaises(ValueError):
-            Ledger.genesis().append_from_vap_verify(
+            Ledger.genesis(allow_unauthenticated_writes=True).append_from_vap_verify(
                 signed, passports=self.passports)
 
 
 class DynamicTrustTests(unittest.TestCase):
     def build(self, specs):
-        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+        ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z", allow_unauthenticated_writes=True)
         for i, (worker, verifier) in enumerate(specs):
             ledger.append_outcome(f"t-{i}", worker, verifier, "check",
                                   "verified", complexity=3, quality=1.0,
@@ -177,7 +196,8 @@ class DynamicTrustTests(unittest.TestCase):
     def test_bootstrap_weight_capped(self):
         entries = self.build([("agent.worker", "agent.owner")])
         weights = dynamic_verifier_weights(
-            entries, {}, now=NOW, bootstrap_weights={"agent.owner": 5.0})
+            entries, {}, now=NOW, bootstrap_weights={"agent.owner": 5.0},
+            **bootstrap_auth({"agent.owner": 5.0}))
         self.assertEqual(weights["agent.owner"], 1.0)
 
 

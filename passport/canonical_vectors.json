@@ -1,0 +1,26 @@
+{
+  "spec": "AP-CJSON-1",
+  "vectors": [
+    {"name": "int", "value": 1, "canonical": "1", "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"},
+    {"name": "integral_float", "value": 1.0, "canonical": "1", "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"},
+    {"name": "negative_zero", "value": -0.0, "canonical": "0", "sha256": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"},
+    {"name": "zero", "value": 0, "canonical": "0", "sha256": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"},
+    {"name": "negative_int", "value": -42, "canonical": "-42", "sha256": "fec80006df0542549b4cbaafb8987eee00bb49bca396eefe9ac8be5b5928e8f6"},
+    {"name": "float", "value": 0.85, "canonical": "0.85", "sha256": "1e181f0934d441445f03ff51c972ef44275b830c10a80401e53b27bf5baf327a"},
+    {"name": "float_tenth", "value": 0.1, "canonical": "0.1", "sha256": "14be4b45f18e0d8c67b4f719b5144eee88497e413709d11d85b096d8e2346310"},
+    {"name": "large_float", "value": 1e20, "canonical": "1e+20", "sha256": "7c18c9fbdcc8281573e9db9e04f04c3790b10696f3706f0f03fa87427d33e28b"},
+    {"name": "large_mantissa", "value": 1.5e300, "canonical": "1.5e+300", "sha256": "ba5b9d007ed3bac3aed4e53fff4395ec6e034ab008e90969287e3b8860c31b12"},
+    {"name": "small_float", "value": 1e-7, "canonical": "1e-07", "sha256": "e485fac25775a7da830698e7daac582737fc8b43ba4b351467a16cf8ed83122a"},
+    {"name": "tiny_subnormal", "value": 5e-324, "canonical": "5e-324", "sha256": "c46e7ca1be4c8734f373a56530787288fa2058d73d07855e9247e949f811a42a"},
+    {"name": "fixed_small", "value": 0.0001, "canonical": "0.0001", "sha256": "e539aebac7fd2ed8aba8854fedeaa65436962f8ee1c82341b394698f085b6496"},
+    {"name": "scientific_small", "value": 0.00001, "canonical": "1e-05", "sha256": "5a9530d3c6d5faad6ba8afe16fb8e438df23865128370b2ec14ef622bb5f2ec9"},
+    {"name": "safe_int_max", "value": 9007199254740991, "canonical": "9007199254740991", "sha256": "f40b423c2dd95ff2b2f027e22208f438cf7242862e5e746860e697308c9add26"},
+    {"name": "unicode", "value": "€😀 ąčę", "canonical": "\"€😀 ąčę\"", "sha256": "e1645045484ba82761df50ea279b52d1c94e7582ed79cbf28671d5a54761d60e"},
+    {"name": "escapes", "value": "a\"b\\c\n\t\u0001\u001f", "canonical": "\"a\\\"b\\\\c\\n\\t\\u0001\\u001f\"", "sha256": "ed56a48a4808d1ecdf0eb4bf1f990c9e418ceb749b044ad50489bfcf00fe847b"},
+    {"name": "nested", "value": {"b":[1,2.5,{"z":null,"a":true}],"a":{"x":-0.0,"y":[1e20]}}, "canonical": "{\"a\":{\"x\":0,\"y\":[1e+20]},\"b\":[1,2.5,{\"a\":true,\"z\":null}]}", "sha256": "ad0d464b4994fe3e141b0fbf8b5a0e1244f66ce4b3e355018d0f66327ea14374"},
+    {"name": "key_order_astral", "value": {"\ue000":1,"\ud83d\ude00":2,"a":3}, "canonical": "{\"a\":3,\"\":1,\"😀\":2}", "sha256": "9f936415b98902badb96a5121f7ac0afcf8d2a915599a22be5cd227da88a29c8"},
+    {"name": "bool_null", "value": [true,false,null], "canonical": "[true,false,null]", "sha256": "4d0f18de2133118249c26acc481838d4f6bb6bc1de882d99abbd19ae9397e8df"},
+    {"name": "empty", "value": {"a":[],"b":{},"c":""}, "canonical": "{\"a\":[],\"b\":{},\"c\":\"\"}", "sha256": "12db860d7676bcec84a4ea9fa9a3e39e8931c41b10d064b23ced53f06e15caae"},
+    {"name": "precise_float", "value": 123456789.12345679, "canonical": "123456789.12345679", "sha256": "773807b45c9a120b28c7173e360024cce99d0608d4c5d8f25b9e954d9f1c7ba4"}
+  ]
+}

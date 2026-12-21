@@ -8,7 +8,7 @@ from passport import Ledger, reputation
 
 
 def build(reciprocal):
-    ledger = Ledger.genesis("2026-12-01T00:00:00Z")
+    ledger = Ledger.genesis("2026-12-01T00:00:00Z", allow_unauthenticated_writes=True)
     for i in range(3):
         ledger.append_outcome(f"task-a-{i}", "agent.a", "agent.b", "check",
                               "verified", complexity=3, quality=1.0,

@@ -22,7 +22,7 @@ class FederationTest(unittest.TestCase):
         self.assertTrue(verify_trust_anchor(anchor, pub_pem)["valid"])
 
     def test_canary_alert_on_quality_drop(self):
-        ledger = Ledger.genesis("2026-12-01T00:00:00Z")
+        ledger = Ledger.genesis("2026-12-01T00:00:00Z", allow_unauthenticated_writes=True)
         for i in range(6):
             ledger.append_outcome(f"canary-{i}", "agent.a", "agent.b", "canary",
                                   "verified", complexity=1,

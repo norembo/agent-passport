@@ -14,7 +14,7 @@ class KeyRotationTest(unittest.TestCase):
         p["key_history"] = [{"key_id": "key-1", "algorithm": "ed25519",
                              "key": "OLDKEY", "status": "active",
                              "created_at": p["created_at"]}]
-        ledger = Ledger.genesis()
+        ledger = Ledger.genesis(allow_unauthenticated_writes=True)
         ledger.append_outcome("task-1", "agent.test", "agent.other",
                               "check", "verified", complexity=3, quality=0.9)
         before = reputation(ledger.entries, "agent.test", {"agent.test": p})

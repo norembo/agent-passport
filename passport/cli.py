@@ -66,7 +66,12 @@ def cmd_verify(args):
 
 def _ledger_append(event_type, agent_id, key_id, new_key_id=None, reason=None):
     path = ROOT / "registry" / "ledger.jsonl"
-    ledger = Ledger.from_jsonl(path.read_text(encoding="utf-8")) if path.exists() else Ledger()
+    # Local operator CLI: filesystem access to the registry is the
+    # authority here, so unauthenticated writes are explicit. Network
+    # callers must use signed operator authorizations instead (F-02).
+    ledger = Ledger.from_jsonl(path.read_text(encoding="utf-8"),
+                               allow_unauthenticated_writes=True) \
+        if path.exists() else Ledger(allow_unauthenticated_writes=True)
     entry = ledger.append_key_event(event_type, agent_id, key_id, new_key_id, reason)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")

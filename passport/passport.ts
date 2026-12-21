@@ -52,14 +52,80 @@ function now(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-// Kanoninis JSON hash'ui — turi sutapti su Python canonical().
+// AP-CJSON-1 canonical JSON (docs/CANONICAL_JSON.md) — identical to
+// passport.py canonical(). Integral values in JS safe range serialize
+// as integers (1 and 1.0 -> "1", -0 -> "0"); other finite numbers use
+// shortest round-trip digits, fixed for exponent in [-4,16), else
+// scientific d[.ddd]e±XX. Keys sorted by Unicode code point.
+const MAX_SAFE_INTEGER = 9007199254740991;
+
+function canonicalNumber(value: number): string {
+  if (!Number.isFinite(value)) throw new Error("canonical: non-finite number");
+  if (Number.isInteger(value) && Math.abs(value) <= MAX_SAFE_INTEGER)
+    return String(value); // also normalizes -0 -> "0"
+  const expText = value.toExponential(); // shortest digits, e.g. 1.23e-7
+  const [mantissa, expPart] = expText.split("e");
+  const exponent = parseInt(expPart, 10);
+  const sign = mantissa.startsWith("-") ? "-" : "";
+  const digits = mantissa.replace("-", "").replace(".", "")
+    .replace(/^0+/, "").replace(/0+$/, "") || "0";
+  if (exponent >= -4 && exponent < 16) {
+    if (exponent >= digits.length - 1)
+      return sign + digits + "0".repeat(exponent - digits.length + 1) + ".0";
+    if (exponent >= 0)
+      return sign + digits.slice(0, exponent + 1) + "." +
+        digits.slice(exponent + 1);
+    return sign + "0." + "0".repeat(-exponent - 1) + digits;
+  }
+  const m = digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "");
+  const e = (exponent >= 0 ? "+" : "-") +
+    String(Math.abs(exponent)).padStart(2, "0");
+  return `${sign}${m}e${e}`;
+}
+
+function canonicalString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    const code = ch.codePointAt(0)!;
+    if (code >= 0xd800 && code <= 0xdfff)
+      throw new Error("canonical: lone surrogate in string");
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (code < 0x20)
+      out += "\\u" + code.toString(16).padStart(4, "0");
+    else out += ch;
+  }
+  return out + '"';
+}
+
+function compareCodePoints(a: string, b: string): number {
+  const ai = [...a], bi = [...b];
+  for (let i = 0; i < Math.min(ai.length, bi.length); i++) {
+    const d = ai[i].codePointAt(0)! - bi[i].codePointAt(0)!;
+    if (d) return d;
+  }
+  return ai.length - bi.length;
+}
+
 export function canonical(obj: unknown): string {
-  if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
+  if (obj === null) return "null";
+  if (obj === true) return "true";
+  if (obj === false) return "false";
+  if (typeof obj === "string") return canonicalString(obj);
+  if (typeof obj === "number") return canonicalNumber(obj);
   if (Array.isArray(obj)) return "[" + obj.map(canonical).join(",") + "]";
-  const keys = Object.keys(obj as Record<string, unknown>).sort();
-  return "{" + keys.map((k) =>
-    JSON.stringify(k) + ":" +
-    canonical((obj as Record<string, unknown>)[k])).join(",") + "}";
+  if (typeof obj === "object") {
+    const rec = obj as Record<string, unknown>;
+    const keys = Object.keys(rec).sort(compareCodePoints);
+    return "{" + keys.map((k) =>
+      canonicalString(k) + ":" + canonical(rec[k])).join(",") + "}";
+  }
+  throw new Error(`canonical: unsupported type ${typeof obj}`);
 }
 
 export function entryHash(entry: LedgerEntry): string {
@@ -176,13 +242,119 @@ export function verifyVerifierSignature(msg: Record<string, any>,
   return verifier;
 }
 
+// Operator authorization (F-02/F-04, remediation v2): privileged
+// direct writes and bootstrap weights require a signed, scoped,
+// expiring authorization from an explicitly trusted registry
+// operator. Agents cannot self-authorize without the operator key.
+export const OPERATOR_SCOPES = ["ledger.append_outcome",
+  "ledger.append_key_event", "ledger.slash_verifier",
+  "ledger.open_dispute", "ledger.resolve_dispute",
+  "ledger.freeze_agent", "bootstrap_weights"];
+
+export function signOperatorAuthorization(privateKeyPem: string,
+    operatorId: string, scope: string, subject: unknown = null,
+    issuedAt?: string, expiresAt?: string): Record<string, any> {
+  if (!OPERATOR_SCOPES.includes(scope))
+    throw new Error(`operator authorization: unknown scope ${scope}`);
+  if (!operatorId)
+    throw new Error("operator authorization: operator_id required");
+  const issued = issuedAt ?? now();
+  const expires = expiresAt ?? new Date(Date.parse(issued) + 3600000)
+    .toISOString().replace(/\.\d{3}Z$/, "Z");
+  const auth: Record<string, any> = { type: "operator.authorization",
+    operator: operatorId, scope, subject,
+    issued_at: issued, expires_at: expires };
+  auth.signature = { algorithm: "ed25519", value: cryptoSign(
+    null, Buffer.from(canonical(auth), "utf-8"),
+    privateKeyPem).toString("base64") };
+  return auth;
+}
+
+export function signBootstrapAuthorization(privateKeyPem: string,
+    operatorId: string, bootstrapWeights: Record<string, number>,
+    issuedAt?: string, expiresAt?: string): Record<string, any> {
+  return signOperatorAuthorization(privateKeyPem, operatorId,
+    "bootstrap_weights", { bootstrap_weights: { ...bootstrapWeights } },
+    issuedAt, expiresAt);
+}
+
+export function verifyOperatorAuthorization(auth: any,
+    trustedOperatorPublicKeys: Record<string, string> = {},
+    scope: string, subject: unknown = null,
+    nowIso?: string): string {
+  if (!auth || typeof auth !== "object" ||
+      auth.type !== "operator.authorization")
+    throw new Error("operator authorization: missing or malformed");
+  const operator = auth.operator;
+  if (!operator || !(operator in trustedOperatorPublicKeys))
+    throw new Error("operator authorization: operator not trusted");
+  if (auth.scope !== scope)
+    throw new Error("operator authorization: scope mismatch");
+  if (subject !== null && canonical(auth.subject) !== canonical(subject))
+    throw new Error("operator authorization: subject mismatch");
+  const issued = Date.parse(auth.issued_at);
+  const expires = Date.parse(auth.expires_at);
+  if (!Number.isFinite(issued) || !Number.isFinite(expires))
+    throw new Error("operator authorization: bad timestamps");
+  const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+  if (issued > nowMs)
+    throw new Error("operator authorization: not yet valid");
+  if (expires <= nowMs)
+    throw new Error("operator authorization: expired");
+  const sig = auth.signature ?? {};
+  if (sig.algorithm !== "ed25519" || !sig.value)
+    throw new Error("operator authorization: missing Ed25519 signature");
+  const body = { ...auth };
+  delete body.signature;
+  let ok = false;
+  try {
+    const keyText = trustedOperatorPublicKeys[operator];
+    const keyObj = keyText.includes("BEGIN PUBLIC KEY")
+      ? createPublicKey(keyText)
+      : createPublicKey({ key: Buffer.from(keyText, "base64"),
+                          format: "der", type: "spki" });
+    if (keyObj.asymmetricKeyType !== "ed25519") throw new Error("not ed25519");
+    ok = cryptoVerify(null, Buffer.from(canonical(body), "utf-8"),
+                      keyObj, Buffer.from(sig.value, "base64"));
+  } catch { ok = false; }
+  if (!ok) throw new Error("operator authorization: invalid signature");
+  return operator;
+}
+
+function authorizedBootstrapWeights(
+    bootstrapWeights: Record<string, number>,
+    bootstrapAuthorization: any,
+    trustedOperatorPublicKeys: Record<string, string>,
+    nowIso?: string): Record<string, number> {
+  if (!bootstrapWeights || !Object.keys(bootstrapWeights).length) return {};
+  verifyOperatorAuthorization(bootstrapAuthorization,
+    trustedOperatorPublicKeys, "bootstrap_weights",
+    { bootstrap_weights: { ...bootstrapWeights } }, nowIso);
+  const out: Record<string, number> = {};
+  for (const [a, w] of Object.entries(bootstrapWeights))
+    out[a] = Math.min(1.0, Math.max(VERIFIER_WEIGHT_FLOOR, w));
+  return out;
+}
+
+export interface LedgerOptions {
+  operatorPublicKeys?: Record<string, string>;
+  // Explicit unsafe test/demo-only mode; production must not set it.
+  allowUnauthenticatedWrites?: boolean;
+}
+
 export class Ledger {
   entries: LedgerEntry[] = [];
+  operatorPublicKeys: Record<string, string>;
+  allowUnauthenticatedWrites: boolean;
 
-  constructor(entries: LedgerEntry[] = []) { this.entries = [...entries]; }
+  constructor(entries: LedgerEntry[] = [], opts: LedgerOptions = {}) {
+    this.entries = [...entries];
+    this.operatorPublicKeys = { ...(opts.operatorPublicKeys ?? {}) };
+    this.allowUnauthenticatedWrites = !!opts.allowUnauthenticatedWrites;
+  }
 
-  static genesis(timestamp?: string): Ledger {
-    const ledger = new Ledger();
+  static genesis(timestamp?: string, opts: LedgerOptions = {}): Ledger {
+    const ledger = new Ledger([], opts);
     ledger.appendRaw({
       type: "genesis", task_id: null, worker: null, verifier: null,
       action: null, outcome: null, complexity: null, on_time: null,
@@ -209,7 +381,31 @@ export class Ledger {
     return entry;
   }
 
+  private requireOperator(authorization: any, scope: string,
+      subject: unknown = null): string | null {
+    if (this.allowUnauthenticatedWrites) return null;
+    return verifyOperatorAuthorization(authorization,
+      this.operatorPublicKeys, scope, subject);
+  }
+
   appendOutcome(opts: {
+    task_id: string; worker: string; verifier: string; action: string;
+    outcome: string; complexity?: number; on_time?: boolean | null;
+    quality?: number | null; evidence?: Record<string, unknown>;
+    timestamp?: string; operatorAuthorization?: any;
+  }): LedgerEntry {
+    // F-02 privileged operator write; agents use appendFromVapVerify.
+    const operator = this.requireOperator(opts.operatorAuthorization,
+      "ledger.append_outcome", { task_id: opts.task_id,
+        worker: opts.worker, verifier: opts.verifier,
+        outcome: opts.outcome });
+    if (operator) opts = { ...opts, evidence: { ...(opts.evidence ?? {}),
+      operator_authorization: { operator,
+        scope: "ledger.append_outcome" } } };
+    return this.appendOutcomeValidated(opts);
+  }
+
+  private appendOutcomeValidated(opts: {
     task_id: string; worker: string; verifier: string; action: string;
     outcome: string; complexity?: number; on_time?: boolean | null;
     quality?: number | null; evidence?: Record<string, unknown>;
@@ -250,7 +446,7 @@ export class Ledger {
     verifyVerifierSignature(msg, opts.passports ?? {},
                             opts.revokedAgents ?? new Set());
     if (!msg.task?.id) throw new Error("result.verify reikia task.id");
-    return this.appendOutcome({
+    return this.appendOutcomeValidated({
       task_id: msg.task.id, worker: msg.to, verifier: msg.from,
       action: msg.task.action,
       outcome: msg.verified === true ? "verified" : "verification_rejected",
@@ -281,9 +477,9 @@ export class Ledger {
     return this.entries.map((e) => canonical(e) + "\n").join("");
   }
 
-  static fromJsonl(text: string): Ledger {
+  static fromJsonl(text: string, opts: LedgerOptions = {}): Ledger {
     return new Ledger(text.split("\n").filter((l) => l.trim())
-      .map((l) => JSON.parse(l)));
+      .map((l) => JSON.parse(l)), opts);
   }
 }
 
@@ -305,6 +501,17 @@ export interface CollusionPair {
   a_share: number; b_share: number;
 }
 
+export interface CollusionCluster {
+  agents: string[];
+  internal_verified: number;
+  total_verified_for_members: number;
+  internal_share: number;
+}
+
+// Graph-based collusion detection (F-01): reciprocal pairs, strongly
+// connected rings/clusters with >=60% internal verification, and
+// beneficiary expansion. Deterministic; sharing a verifier alone
+// never flags anyone. Same rules as passport.py analyze_collusion.
 export function analyzeCollusion(entries: LedgerEntry[],
     minEach = 3, shareThreshold = 0.60) {
   const byWorker = new Map<string, number>();
@@ -336,8 +543,118 @@ export function analyzeCollusion(entries: LedgerEntry[],
           b_share: Number(bShare.toFixed(4)) });
     }
   }
-  return { flagged_pairs: flaggedPairs,
-    agents: [...new Set(flaggedPairs.flatMap(p => [p.agent_a, p.agent_b]))].sort() };
+  const directedList = [...directed.entries()].map(([k, c]) => {
+    const [worker, verifier] = k.split("\u0000");
+    return { worker, verifier, count: c };
+  });
+  const adjacency = new Map(ordered.map((a) => [a,
+    [...new Set(directedList.filter(d => d.verifier === a)
+      .map(d => d.worker))].sort()]));
+  // Iterative Tarjan SCC, sorted order (deterministic).
+  const indexOf = new Map<string, number>();
+  const low = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const components: string[][] = [];
+  let counter = 0;
+  for (const root of ordered) {
+    if (indexOf.has(root)) continue;
+    indexOf.set(root, counter); low.set(root, counter); counter++;
+    stack.push(root); onStack.add(root);
+    const work: [string, Iterator<string>][] =
+      [[root, adjacency.get(root)![Symbol.iterator]()]];
+    while (work.length) {
+      const [node, it] = work[work.length - 1];
+      let advanced = false;
+      for (let step = it.next(); !step.done; step = it.next()) {
+        const nxt = step.value;
+        if (!indexOf.has(nxt)) {
+          indexOf.set(nxt, counter); low.set(nxt, counter); counter++;
+          stack.push(nxt); onStack.add(nxt);
+          work.push([nxt, adjacency.get(nxt)![Symbol.iterator]()]);
+          advanced = true;
+          break;
+        } else if (onStack.has(nxt)) {
+          low.set(node, Math.min(low.get(node)!, indexOf.get(nxt)!));
+        }
+      }
+      if (advanced) continue;
+      work.pop();
+      if (work.length) {
+        const parent = work[work.length - 1][0];
+        low.set(parent, Math.min(low.get(parent)!, low.get(node)!));
+      }
+      if (low.get(node) === indexOf.get(node)) {
+        const comp: string[] = [];
+        for (;;) {
+          const member = stack.pop()!;
+          onStack.delete(member);
+          comp.push(member);
+          if (member === node) break;
+        }
+        components.push(comp.sort());
+      }
+    }
+  }
+  const internalOf = (members: Set<string>) => directedList
+    .filter(d => members.has(d.worker) && members.has(d.verifier))
+    .reduce((sum, d) => sum + d.count, 0);
+  let clusters: Set<string>[] = [];
+  for (const comp of components.sort((a, b) =>
+      a.join() < b.join() ? -1 : 1)) {
+    if (comp.length < 2) continue;
+    const members = new Set(comp);
+    const internal = internalOf(members);
+    const total = comp.reduce((sum, a) => sum + (byWorker.get(a) ?? 0), 0);
+    if (internal < 6 || !total || internal / total < shareThreshold)
+      continue;
+    if (comp.some(a => directedList
+        .filter(d => d.worker === a && members.has(d.verifier))
+        .reduce((sum, d) => sum + d.count, 0) < 2)) continue;
+    if (comp.some(a => directedList
+        .filter(d => d.verifier === a && members.has(d.worker))
+        .reduce((sum, d) => sum + d.count, 0) < 1)) continue;
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const a of ordered) {
+        if (members.has(a) || !byWorker.get(a)) continue;
+        const fromCluster = directedList
+          .filter(d => d.worker === a && members.has(d.verifier))
+          .reduce((sum, d) => sum + d.count, 0);
+        if (fromCluster >= 3 &&
+            fromCluster / byWorker.get(a)! >= shareThreshold) {
+          members.add(a); expanded = true;
+        }
+      }
+    }
+    clusters.push(members);
+  }
+  const merged: Set<string>[] = [];
+  for (const cluster of clusters.sort((a, b) =>
+      [...a].sort().join() < [...b].sort().join() ? -1 : 1)) {
+    const hit = merged.filter(m => [...m].some(x => cluster.has(x)));
+    for (const m of hit) {
+      m.forEach(x => cluster.add(x));
+      merged.splice(merged.indexOf(m), 1);
+    }
+    merged.push(cluster);
+  }
+  const flaggedClusters: CollusionCluster[] = merged
+    .sort((a, b) => [...a].sort().join() < [...b].sort().join() ? -1 : 1)
+    .map((members) => {
+      const internal = internalOf(members);
+      const total = [...members]
+        .reduce((sum, a) => sum + (byWorker.get(a) ?? 0), 0);
+      return { agents: [...members].sort(),
+        internal_verified: internal,
+        total_verified_for_members: total,
+        internal_share: total ? Number((internal / total).toFixed(4)) : 0 };
+    });
+  return { flagged_pairs: flaggedPairs, flagged_clusters: flaggedClusters,
+    agents: [...new Set([
+      ...flaggedPairs.flatMap(p => [p.agent_a, p.agent_b]),
+      ...flaggedClusters.flatMap(c => c.agents)])].sort() };
 }
 
 function isCollusivePair(a: string, b: string | null,
@@ -345,6 +662,14 @@ function isCollusivePair(a: string, b: string | null,
   if (!b) return false;
   const [left, right] = [a, b].sort();
   return pairs.some(p => p.agent_a === left && p.agent_b === right);
+}
+
+function sameCollusionCluster(a: string, b: string | null,
+    collusion: ReturnType<typeof analyzeCollusion>): boolean {
+  if (!a || !b || a === b) return false;
+  if (isCollusivePair(a, b, collusion.flagged_pairs)) return true;
+  return collusion.flagged_clusters
+    .some(c => c.agents.includes(a) && c.agents.includes(b));
 }
 
 function reputationWithWeights(entries: LedgerEntry[], agentId: string,
@@ -364,7 +689,7 @@ function reputationWithWeights(entries: LedgerEntry[], agentId: string,
         o.worker === e.verifier && o.verifier === agentId &&
         Math.abs(Date.parse(o.timestamp) - entryMs) <= 7 * 86400000).length;
       if (reciprocal) { weight *= 1 / (1 + reciprocal); collusionAdjustedEvents += 1; }
-      if (isCollusivePair(agentId, e.verifier, collusion.flagged_pairs))
+      if (sameCollusionCluster(agentId, e.verifier, collusion))
         weight *= 0.1;
     }
     const ageDays = Math.max(0, (nowMs - Date.parse(e.timestamp)) / 86400000);
@@ -384,29 +709,35 @@ function reputationWithWeights(entries: LedgerEntry[], agentId: string,
   return { agent_id: agentId, score: round(score, 2), raw: round(raw, 4),
            confidence: round(confidence, 4), level, counts,
            collusion_flags: collusion.flagged_pairs.filter(p => p.agent_a === agentId || p.agent_b === agentId),
+           collusion_clusters: collusion.flagged_clusters.filter(c => c.agents.includes(agentId)),
            collusion_adjusted_events: collusionAdjustedEvents };
 }
 
 // Dynamic verifier weights: same deterministic fixed-point rule as
 // passport.py dynamic_verifier_weights. Static trust_level grants
-// nothing; bootstrapWeights are registry-designated anchors, cap 1.0.
+// nothing; bootstrapWeights need operator authorization (F-04).
 export function dynamicVerifierWeights(entries: LedgerEntry[],
     passports: Record<string, Passport> = {}, nowIso?: string,
-    bootstrapWeights: Record<string, number> = {}): Record<string, number> {
+    bootstrapWeights: Record<string, number> = {},
+    authOpts: { bootstrapAuthorization?: any;
+      trustedOperatorPublicKeys?: Record<string, string> } = {})
+    : Record<string, number> {
   const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
   const collusion = analyzeCollusion(entries);
   const agents = [...new Set([
     ...entries.filter(e => e.type === "task_outcome")
       .flatMap(e => [e.worker, e.verifier]).filter(Boolean) as string[],
     ...Object.keys(passports), ...Object.keys(bootstrapWeights)])].sort();
-  const bootstrap: Record<string, number> = {};
-  for (const [a, w] of Object.entries(bootstrapWeights))
-    bootstrap[a] = Math.min(1.0, Math.max(VERIFIER_WEIGHT_FLOOR, w));
+  // F-04: plain caller-supplied bootstrap weights are rejected.
+  const bootstrap = authorizedBootstrapWeights(bootstrapWeights,
+    authOpts.bootstrapAuthorization,
+    authOpts.trustedOperatorPublicKeys ?? {}, nowIso);
   let weights: Record<string, number> = {};
   for (const a of agents) weights[a] = bootstrap[a] ?? VERIFIER_WEIGHT_FLOOR;
   const verifiedBy = new Map(agents.map(a => {
     const mine = entries.filter(e => e.type === "task_outcome" &&
-      e.worker === a && e.outcome === "verified");
+      e.worker === a && e.outcome === "verified" &&
+      !sameCollusionCluster(a, e.verifier, collusion));
     return [a, [mine.length,
       new Set(mine.map(e => e.verifier).filter(Boolean)).size] as const];
   }));
@@ -432,10 +763,12 @@ export function dynamicVerifierWeights(entries: LedgerEntry[],
 
 export function reputation(entries: LedgerEntry[], agentId: string,
     passports: Record<string, Passport> = {}, nowIso?: string,
-    bootstrapWeights: Record<string, number> = {}) {
+    bootstrapWeights: Record<string, number> = {},
+    authOpts: { bootstrapAuthorization?: any;
+      trustedOperatorPublicKeys?: Record<string, string> } = {}) {
   const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
   const weights = dynamicVerifierWeights(entries, passports, nowIso,
-                                         bootstrapWeights);
+                                         bootstrapWeights, authOpts);
   const rep = reputationWithWeights(entries, agentId, weights, nowMs,
                                     analyzeCollusion(entries));
   const verifierWeights: Record<string, number> = {};

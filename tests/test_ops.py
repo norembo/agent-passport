@@ -11,7 +11,7 @@ from passport import (Ledger, compliance_export, freeze_agent, is_frozen,
 
 class OpsTest(unittest.TestCase):
     def setUp(self):
-        self.ledger = Ledger.genesis("2026-12-01T00:00:00Z")
+        self.ledger = Ledger.genesis("2026-12-01T00:00:00Z", allow_unauthenticated_writes=True)
         self.entry = self.ledger.append_outcome(
             "task-1", "agent.a", "agent.b", "check", "verification_rejected",
             complexity=3, on_time=True,

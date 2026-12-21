@@ -10,7 +10,7 @@ from passport import (Ledger, issue_delegation, scoped_reputation,
 
 class AdvancedTest(unittest.TestCase):
     def test_scoped_reputation_separates_capabilities(self):
-        ledger = Ledger.genesis("2026-12-01T00:00:00Z")
+        ledger = Ledger.genesis("2026-12-01T00:00:00Z", allow_unauthenticated_writes=True)
         for i in range(3):
             ledger.append_outcome(f"t-doc-{i}", "agent.a", "agent.b", "docs",
                                   "verified", complexity=3, quality=1.0,
@@ -35,7 +35,7 @@ class AdvancedTest(unittest.TestCase):
         self.assertFalse(verify_delegation(token, pub_pem, "deploy", "task-1")["valid"])
 
     def test_verifier_slashing_and_disclosure(self):
-        ledger = Ledger.genesis("2026-12-01T00:00:00Z")
+        ledger = Ledger.genesis("2026-12-01T00:00:00Z", allow_unauthenticated_writes=True)
         entry = ledger.append_outcome("task-1", "agent.a", "agent.b", "check",
                                       "verified", complexity=4, quality=1.0,
                                       timestamp="2026-12-02T00:00:00Z")

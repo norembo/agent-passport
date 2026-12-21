@@ -14,12 +14,30 @@ PASS = {
 
 def ledger_with(outcomes, verifier="agent.judge", worker="agent.muse",
                 complexity=2, timestamp=NOW):
-    ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+    ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z", allow_unauthenticated_writes=True)
     for i, outcome in enumerate(outcomes):
         ledger.append_outcome(f"task-{i}", worker, verifier, "translate",
                               outcome, complexity=complexity,
                               on_time=True, timestamp=timestamp)
     return ledger
+
+def bootstrap_auth(weights):
+    """F-04: operator-signed bootstrap authorization for tests."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from passport import sign_bootstrap_authorization
+    key = Ed25519PrivateKey.generate()
+    priv = key.private_bytes(serialization.Encoding.PEM,
+                             serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+    pub = key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    auth = sign_bootstrap_authorization(
+        priv, "operator.test", weights,
+        issued_at="2026-01-01T00:00:00Z", expires_at="2027-01-01T00:00:00Z")
+    return {"bootstrap_authorization": auth,
+            "trusted_operator_public_keys": {"operator.test": pub}}
 
 
 class TestPassport(unittest.TestCase):
@@ -61,7 +79,7 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(len(again.entries), len(ledger.entries))
 
     def test_self_verification_rejected(self):
-        ledger = Ledger.genesis()
+        ledger = Ledger.genesis(allow_unauthenticated_writes=True)
         with self.assertRaises(ValueError):
             ledger.append_outcome("task-1", "agent.muse", "agent.muse",
                                   "translate", "verified")
@@ -89,7 +107,7 @@ class TestLedger(unittest.TestCase):
                                       "status": "active",
                                       "public_key": {"algorithm": "ed25519",
                                                      "key": pub}}}
-        ledger = Ledger.genesis()
+        ledger = Ledger.genesis(allow_unauthenticated_writes=True)
         msg = sign_verify_message(
             {"protocol": "VAP", "version": "1.0",
              "message_id": "msg-1", "type": "result.verify",
@@ -121,7 +139,8 @@ class TestReputation(unittest.TestCase):
     def test_verified_raises_score(self):
         ledger = ledger_with(["verified"] * 5)
         rep = reputation(ledger.entries, "agent.muse", PASS, now=NOW,
-                         bootstrap_weights={"agent.judge": 1.0})
+                         bootstrap_weights={"agent.judge": 1.0},
+                         **bootstrap_auth({"agent.judge": 1.0}))
         self.assertGreater(rep["score"], 65)
         self.assertEqual(rep["counts"]["verified"], 5)
         self.assertNotEqual(rep["level"], "newcomer")
@@ -139,7 +158,8 @@ class TestReputation(unittest.TestCase):
         trusted = reputation(
             ledger_with(["verified"] * 5, verifier="agent.judge").entries,
             "agent.muse", PASS, now=NOW,
-            bootstrap_weights={"agent.judge": 1.0})
+            bootstrap_weights={"agent.judge": 1.0},
+                         **bootstrap_auth({"agent.judge": 1.0}))
         unverified = reputation(
             ledger_with(["verified"] * 5, verifier="agent.hermes").entries,
             "agent.muse", PASS, now=NOW)
@@ -157,7 +177,7 @@ class TestReputation(unittest.TestCase):
         self.assertGreater(fresh["score"], old["score"])
 
     def test_late_completion_worth_less(self):
-        ledger = Ledger.genesis()
+        ledger = Ledger.genesis(allow_unauthenticated_writes=True)
         ledger.append_outcome("task-late", "agent.muse", "agent.judge",
                               "translate", "verified", complexity=2,
                               on_time=False, timestamp=NOW)

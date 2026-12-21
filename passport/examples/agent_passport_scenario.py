@@ -33,7 +33,9 @@ passports = {p["agent_id"]: p for p in (muse, hermes)}
 print("1. Pasai:", ", ".join(passports))
 
 # 2. Ledger su genesis
-ledger = Ledger.genesis()
+# Demo-only unsafe mode so the anti-gaming check below can call
+# append_outcome directly; production ledgers require operator auth.
+ledger = Ledger.genesis(allow_unauthenticated_writes=True)
 print("2. Ledger pradėtas, genesis hash:", ledger.entries[0]["hash"][:12])
 
 # 3. Muse atlieka užduotį, hermes patikrina (VAP result.verify)

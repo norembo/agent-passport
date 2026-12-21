@@ -39,10 +39,20 @@ def load_ledger(path: str | Path) -> list[dict]:
 
 
 def canonical_json(obj) -> str:
-    """Canonical JSON used for entry hashes: sorted keys, no spaces,
-    UTF-8 (ensure_ascii=False). Must match passport.passport.canonical."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False)
+    """AP-CJSON-1 canonical JSON (docs/CANONICAL_JSON.md), identical to
+    passport.passport.canonical. Imported lazily so this module stays
+    usable standalone; falls back to the pre-v2 serialization only if
+    the passport module is unavailable (historical ledger hashes are
+    identical under both: its floats are non-integral)."""
+    try:
+        try:
+            from passport.passport import canonical
+        except ImportError:
+            from passport import canonical  # type: ignore
+        return canonical(obj)
+    except ImportError:
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False)
 
 
 def entry_hash(entry: dict) -> str:

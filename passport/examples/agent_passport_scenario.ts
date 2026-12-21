@@ -20,7 +20,8 @@ const hermes = createPassport({
 const passports = { [muse.agent_id]: muse, [hermes.agent_id]: hermes };
 console.log("1. Pasai:", Object.keys(passports).join(", "));
 
-const ledger = Ledger.genesis();
+// Demo-only unsafe mode; production requires operator authorization.
+const ledger = Ledger.genesis(undefined, { allowUnauthenticatedWrites: true });
 console.log("2. Ledger pradėtas, genesis hash:",
             ledger.entries[0].hash.slice(0, 12));
 

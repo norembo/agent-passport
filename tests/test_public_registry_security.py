@@ -149,7 +149,7 @@ class PublicRegistrySecurityTests(unittest.TestCase):
                 (passport_dir / "agent.owner.json").write_text(
                     json.dumps(passport), encoding="utf-8"
                 )
-                ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z")
+                ledger = Ledger.genesis(timestamp="2026-12-20T00:00:00Z", allow_unauthenticated_writes=True)
                 entry = dict(ledger.entries[0])
                 entry["evidence"] = {"note": "tampered"}
                 ledger_path = Path(tmp) / "ledger.jsonl"
