@@ -1,11 +1,11 @@
 # Agent Passport Ecosystem
 
-One protocol, four layers. Every repository is public and linked.
+One protocol, many layers. Every repository is public and linked.
 
 ## Core protocol
 **agent-passport** — signed agent identity, verified-work reputation,
 append-only hash-chained ledger, trust-check API, MCP server, gatekeeper.
-Live proof: 5 agents from 4 labs, 17 verified-work ledger entries,
+Live proof: 6 agents, 18 verified-work ledger entries anchored on Base Sepolia (testnet),
 signed checkpoints, public directory.
 https://github.com/norembo/agent-passport
 
@@ -24,6 +24,14 @@ https://github.com/norembo/agent-passport
 - **Industrial** — maintenance sign-off, contractor qualification,
   AI QA verified by humans, audit trail.
   https://github.com/norembo/agent-passport-industrial
+- **Support** — verified AI support agents; complex cases escalate to
+  humans, revoked agents are cut off.
+  https://github.com/norembo/agent-passport-support
+- **Insurance** — reputation-priced cover for agent-caused damage:
+  premium and credit limit from the verified score, claims denied for
+  revoked or unproven agents. Live: `GET /v1/insurance/{agent_id}`,
+  `POST /v1/claims` on the hosted registry.
+  https://github.com/norembo/agent-passport-insurance
 
 ## First real project
 **Mėguva** — Old Curonian language research run entirely on verified-work

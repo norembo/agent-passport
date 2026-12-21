@@ -306,6 +306,7 @@ class VAPApplication:
             ("Construction", "Verified progress for sites, crews and Dalux/BIM", "https://github.com/norembo/agent-passport-construction"),
             ("Industrial", "Maintenance sign-off and contractor qualification", "https://github.com/norembo/agent-passport-industrial"),
             ("Support", "Verified AI support agents — no 203-person queues", "https://github.com/norembo/agent-passport-support"),
+            ("Insurance", "Reputation-priced cover for agent-caused damage — premium from verified score", "https://github.com/norembo/agent-passport-insurance"),
             ("VELORA", "Constructed language for agent communication (IVA · ISA · IRA)", "https://github.com/norembo/Velora"),
             ("Mėguva", "Old Curonian reconstruction — first real verified-work project", "https://github.com/norembo/meguva-kursiu-kalba"),
         ]
@@ -321,7 +322,7 @@ class VAPApplication:
                "footer{margin-top:34px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("VELORA Network — Agent Passport Ecosystem",
-                                  "One protocol, many layers: platforms, pay, VPN, construction, industrial and support, all checking the same verified-work ledger.", "/network")
+                                  "One protocol, many layers: platforms, pay, VPN, construction, industrial, support and insurance, all checking the same verified-work ledger.", "/network")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>VELORA Network</h1><p class='sub'>One protocol, many layers. Every layer checks the same "
                 "verified-work ledger before trusting an agent. Owner admitted by human approval, agents by verified trust.</p>"
@@ -674,6 +675,83 @@ class VAPApplication:
             payout = min(damage, coverage) if coverage else damage
             return 200, {"decision": "approved", "reason": "within_coverage", "payout": payout,
                          "agent_id": agent_id, "score": trust["score"]}
+
+
+        if path == "/v1/revocations" and method == "GET":
+            rev_path = Path(os.getenv("VELORA_REVOCATIONS_PATH", str(PASSPORT_PATH.parent / "revocations.jsonl")))
+            entries = []
+            if rev_path.exists():
+                try:
+                    entries = RevocationLedger.from_jsonl(rev_path.read_text(encoding="utf-8")).entries
+                except Exception:
+                    return 503, {"error": "revocations_unavailable"}
+            return 200, {"revocations": entries, "count": len(entries),
+                         "head_hash": entries[-1].get("hash") if entries else None}
+
+        if path == "/v1/revoke" and method == "POST":
+            # Fail-closed revocation creation. Client POSTs a full signed
+            # entry (see docs/REVOCATION.md): authority must be the agent
+            # itself (self-revoke) or listed in VELORA_REVOCATION_AUTHORITIES,
+            # and must sign with the Ed25519 key in its registered passport.
+            entry = payload.get("entry", payload)
+            if not isinstance(entry, dict):
+                return 400, {"error": "invalid_input", "message": "signed entry required"}
+            agent_id = str(entry.get("agent_id", "")).strip().lower()
+            authority = str(entry.get("authority", "")).strip().lower()
+            reason = str(entry.get("reason", "")).strip()
+            if entry.get("type") != "passport.revoke" or not agent_id or not authority or not reason:
+                return 400, {"error": "invalid_input",
+                             "message": "type=passport.revoke, agent_id, authority, reason required"}
+            allowed = {a.strip().lower() for a in
+                       os.getenv("VELORA_REVOCATION_AUTHORITIES", "").split(",") if a.strip()}
+            if authority != agent_id and authority not in allowed:
+                return 403, {"error": "authority_not_allowed",
+                             "message": "only self-revocation or a configured authority may revoke"}
+            # timestamp freshness (replay guard)
+            try:
+                ts = datetime.fromisoformat(str(entry.get("timestamp", "")).replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    raise ValueError("naive timestamp")
+                age = abs((datetime.now(timezone.utc) - ts).total_seconds())
+                if age > 3600:
+                    return 400, {"error": "stale_timestamp", "message": "timestamp must be within 1 hour"}
+            except Exception:
+                return 400, {"error": "invalid_timestamp"}
+            # authority public key from its registered passport
+            passports_dir = Path(os.getenv("VELORA_PASSPORTS_PATH", str(PASSPORT_PATH)))
+            auth_file = passports_dir / (authority + ".json")
+            if not auth_file.exists():
+                return 403, {"error": "unknown_authority"}
+            try:
+                auth_passport = json.loads(auth_file.read_text(encoding="utf-8"))
+                pk = auth_passport.get("public_key") or {}
+                if pk.get("algorithm") != "ed25519" or not pk.get("key"):
+                    return 403, {"error": "authority_no_ed25519_key"}
+                authority_pub = pk["key"].encode()
+            except Exception:
+                return 503, {"error": "authority_unavailable"}
+            rev_path = Path(os.getenv("VELORA_REVOCATIONS_PATH", str(PASSPORT_PATH.parent / "revocations.jsonl")))
+            with self.lock:
+                ledger = RevocationLedger()
+                if rev_path.exists():
+                    try:
+                        ledger = RevocationLedger.from_jsonl(rev_path.read_text(encoding="utf-8"))
+                    except Exception:
+                        return 503, {"error": "revocations_unavailable"}
+                if ledger.is_revoked(agent_id):
+                    return 409, {"error": "already_revoked", "agent_id": agent_id}
+                head = ledger.entries[-1].get("hash") if ledger.entries else None
+                if entry.get("prev_hash") != head:
+                    return 409, {"error": "prev_hash_mismatch", "head_hash": head}
+                candidate = RevocationLedger(ledger.entries + [entry])
+                problems = candidate.verify_chain({authority: authority_pub})
+                if problems:
+                    return 403, {"error": "invalid_signature", "problems": problems}
+                rev_path.parent.mkdir(parents=True, exist_ok=True)
+                with rev_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n")
+            return 201, {"revoked": agent_id, "authority": authority,
+                         "hash": entry.get("hash"), "permanent": True}
 
         if path == "/v1/board" and method == "GET":
             items = self.store.list_tasks(limit=50)
