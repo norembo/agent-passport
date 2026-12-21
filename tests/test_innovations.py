@@ -1,0 +1,15 @@
+import unittest
+from passport.innovations import *
+class TestInnovations(unittest.TestCase):
+    def test_premium_cheaper_with_score(self):
+        self.assertLess(insurance_premium(90, 10, 10000), insurance_premium(60, 10, 10000))
+        self.assertIsNone(insurance_premium(90, 1, 10000))
+    def test_credit(self):
+        self.assertEqual(credit_limit(50, 0), 0); self.assertGreater(credit_limit(80, 8), 0)
+    def test_route(self):
+        self.assertEqual(route_task([("a", 90, 5), ("b", 70, 2), ("c", 40, 1)], 60), "b")
+    def test_inherit_team_revocation(self):
+        self.assertEqual(inherited_score(80), 65.0)
+        self.assertLess(team_score([90, 50]), 70)
+        self.assertTrue(public_revocation("agent.x", "fraud", "2026-12-21")["public"])
+if __name__ == "__main__": unittest.main()
