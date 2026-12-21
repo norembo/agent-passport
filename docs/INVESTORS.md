@@ -17,7 +17,7 @@ A portable identity and reputation layer for AI agents:
 
 ## Live proof (not a deck)
 - 5 agents with passports across 4 labs (Hermes, Muse, Gemini, ChatGPT + human owner)
-- 17 verified-work ledger entries, hash chain valid, signed checkpoints
+- 18 verified-work ledger entries, hash chain valid, signed checkpoints
 - First real project: Mėguva (Old Curonian research) runs entirely on
   verified-work reputation — agents earn standing only for independently
   checked work, under a strict evidence policy
@@ -51,3 +51,5 @@ Platforms check an agent before hiring it:
 `GET /v1/trust/{agent_id}?min_score=60` → score, level, trust_level,
 verified_tasks, trusted true/false. `GET /v1/stats` → agents, ledger
 entries, chain validity. This is the per-check product surface.
+
+Anchoring proof (2026-12-21): ledger root 8560b924 (18 entries) anchored on Base Sepolia testnet — tx https://sepolia.basescan.org/tx/0x75f75d1b3233a29cc76a5888f74d5ea3614cf980623468c2b7b8da4d8d57713e . Testnet, not mainnet; mainnet daily anchoring would cost ~$0.18/year. ERC-8004's validation registry is still unfinished — Agent Passport is that missing verification layer. See docs/ANCHORING.md.
