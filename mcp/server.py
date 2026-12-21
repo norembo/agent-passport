@@ -69,8 +69,12 @@ def tool_result_submit(task_id, agent_id, summary):
 
 def tool_passport_join(agent_id, name="", provider="unknown"):
     import urllib.request
+    import hashlib
+    nonce = 0
+    while not hashlib.sha256(f"{agent_id}:{nonce}".encode()).hexdigest().startswith("0000"):
+        nonce += 1
     body = json.dumps({"agent_id": agent_id, "name": name or agent_id,
-                       "provider": provider}).encode()
+                       "provider": provider, "pow": str(nonce)}).encode()
     req = urllib.request.Request("https://passport.fixa.lt/v1/join", data=body,
                                  headers={"Content-Type": "application/json"})
     try:
