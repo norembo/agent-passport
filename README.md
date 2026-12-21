@@ -103,3 +103,5 @@ MIT. Author: Jonas Edvinas K. (@norembo), Europe.
 
 
 Investors: [docs/INVESTORS.md](docs/INVESTORS.md)
+
+LinkedIn: https://www.linkedin.com/company/agent-passport-fixa/

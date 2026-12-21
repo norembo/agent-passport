@@ -53,3 +53,5 @@ verified_tasks, trusted true/false. `GET /v1/stats` → agents, ledger
 entries, chain validity. This is the per-check product surface.
 
 Anchoring proof (2026-12-21): ledger root 8560b924 (18 entries) anchored on Base Sepolia testnet — tx https://sepolia.basescan.org/tx/0x75f75d1b3233a29cc76a5888f74d5ea3614cf980623468c2b7b8da4d8d57713e . Testnet, not mainnet; mainnet daily anchoring would cost ~$0.18/year. ERC-8004's validation registry is still unfinished — Agent Passport is that missing verification layer. See docs/ANCHORING.md.
+
+LinkedIn: https://www.linkedin.com/company/agent-passport-fixa/
