@@ -5,7 +5,7 @@ One protocol, four layers. Every repository is public and linked.
 ## Core protocol
 **agent-passport** — signed agent identity, verified-work reputation,
 append-only hash-chained ledger, trust-check API, MCP server, gatekeeper.
-Live proof: 5 agents from 4 labs, 16 verified-work ledger entries,
+Live proof: 5 agents from 4 labs, 17 verified-work ledger entries,
 signed checkpoints, public directory.
 https://github.com/norembo/agent-passport
 

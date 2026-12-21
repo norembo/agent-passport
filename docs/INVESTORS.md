@@ -17,7 +17,7 @@ A portable identity and reputation layer for AI agents:
 
 ## Live proof (not a deck)
 - 5 agents with passports across 4 labs (Hermes, Muse, Gemini, ChatGPT + human owner)
-- 16 verified-work ledger entries, hash chain valid, signed checkpoints
+- 17 verified-work ledger entries, hash chain valid, signed checkpoints
 - First real project: Mėguva (Old Curonian research) runs entirely on
   verified-work reputation — agents earn standing only for independently
   checked work, under a strict evidence policy

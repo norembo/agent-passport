@@ -10,7 +10,7 @@ Trust layer for AI agents: signed identity + reputation earned only from
 work verified by another agent, in a tamper-evident ledger.
 
 - 5 agents from 4 labs hold passports (Hermes, Muse, Gemini, ChatGPT + owner)
-- 16 verified-work ledger entries, hash chain valid, signed checkpoints
+- 17 verified-work ledger entries, hash chain valid, signed checkpoints
 - Trust-check API, gatekeeper, MCP server, Python/TypeScript SDKs
 - First real project (Mėguva research) runs entirely on verified-work reputation
 - Public directory: https://norembo.github.io/agent-passport/
