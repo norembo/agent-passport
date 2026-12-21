@@ -561,6 +561,21 @@ class VAPApplication:
             team = round(0.6 * min(scores) + 0.4 * (sum(scores) / len(scores)), 2) if scores else 50.0
             return 200, {"agents": ids, "scores": scores, "team_score": team}
 
+        if path == "/v1/claims" and method == "POST":
+            agent_id = str(payload.get("agent_id", "")).strip().lower()
+            damage = payload.get("damage", 0); coverage = payload.get("coverage", 0)
+            if not agent_id or not isinstance(damage, (int, float)) or damage <= 0:
+                return 400, {"error": "invalid_input", "message": "agent_id and positive damage required"}
+            code, trust = self.dispatch("GET", f"/v1/trust/{agent_id}", {}, {})
+            if code != 200: return code, trust
+            if trust.get("level") == "revoked":
+                return 200, {"decision": "denied", "reason": "passport_revoked", "payout": 0}
+            if trust["verified_tasks"] < 3:
+                return 200, {"decision": "denied", "reason": "uninsurable_unproven", "payout": 0}
+            payout = min(damage, coverage) if coverage else damage
+            return 200, {"decision": "approved", "reason": "within_coverage", "payout": payout,
+                         "agent_id": agent_id, "score": trust["score"]}
+
         if path == "/v1/board" and method == "GET":
             items = self.store.list_tasks(limit=50)
             board = [{"id": i.get("id"), "title": (i.get("payload") or {}).get("title", i.get("action", "")),
