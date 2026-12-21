@@ -261,6 +261,13 @@ class VAPApplication:
                 "<th>Verified</th><th>Confidence</th><th>Trust · Status</th></tr>" + trs + "</table></div>"
                 "<h2>Recent verified work</h2><div class='panel'><table><tr><th>Time (UTC)</th><th>Task</th><th>Worker</th><th></th><th>Verifier</th><th>Complexity · Quality</th></tr>"
                 + acts + "</table></div>"
+                "<h2>On-chain proof <span class='muted'>(Base Sepolia testnet)</span></h2>"
+                "<div class='panel' style='padding:16px;line-height:1.7'>"
+                "Ledger root <code>8560b924…</code> (18 entries) anchored on Base Sepolia testnet: "
+                "<a href='https://sepolia.basescan.org/tx/0x75f75d1b3233a29cc76a5888f74d5ea3614cf980623468c2b7b8da4d8d57713e'>anchoring tx</a><br>"
+                "ERC-8004 Identity Registry agentId <b>11577</b>: "
+                "<a href='https://sepolia.basescan.org/tx/0xac69a0b0fd9bfe778a646b837e27a453392be8c1deabd5248d16c90f7bc155dd'>registration tx</a>"
+                "<div class='muted'>Testnet proof — mainnet daily anchoring would cost ~$0.18/year.</div></div>"
                 "<footer>API <a href='/v1/stats'>/v1/stats</a> · <a href='/v1/trust/agent.hermes'>/v1/trust/{agent_id}</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer></div></body></html>")
 
