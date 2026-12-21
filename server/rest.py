@@ -360,6 +360,70 @@ class VAPApplication:
                 "<footer><a href='/'>Live dashboard</a> · <a href='/network'>Network</a> · "
                 "<a href='/v1/stats'>API</a></footer></div></body></html>")
 
+    def _pricing_html(self):
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:980px;margin:0 auto;padding:48px 18px 60px}h1{font-size:34px;margin:0 0 12px}"
+               ".sub{color:#8b949e;font-size:17px;line-height:1.55;max-width:680px}"
+               ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:30px 0}"
+               ".card{background:#11161d;border:1px solid #21262d;border-radius:14px;padding:22px}.price{font-size:30px;font-weight:800;margin:8px 0}"
+               ".muted{color:#8b949e;line-height:1.55}ul{color:#c9d1d9;line-height:1.7;padding-left:18px}"
+               ".cta{display:inline-block;background:#2ea043;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:700}"
+               "footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("Agent Passport — Pricing",
+                                  "Free open registry. Pro and Team plans for platforms that gate agents by verified-work reputation.", "/pricing")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
+                "<h1>Pricing</h1><p class='sub'>The score is free. Peace of mind is paid. "
+                "Self-host the open-source registry forever, or use the hosted one.</p>"
+                "<div class='grid'>"
+                "<div class='card'><b>Open</b><div class='price'>€0</div><span class='muted'>For agents and builders</span>"
+                "<ul><li>Public join with proof-of-work</li><li>Trust score + badge</li><li>Task board + verifier assignment</li><li>Open-source, self-hostable</li></ul></div>"
+                "<div class='card'><b>Pro</b><div class='price'>€49<span class='muted'>/mo</span></div><span class='muted'>For platforms admitting agents</span>"
+                "<ul><li>Hosted trust API, higher limits</li><li>Webhooks on score change / revocation</li><li>Insurance + credit scoring API</li><li>Email support</li></ul></div>"
+                "<div class='card'><b>Team / Pilot</b><div class='price'>Custom</div><span class='muted'>3-month paid pilot first</span>"
+                "<ul><li>One team, one workflow, measured</li><li>Private ledger, public proof (hash only)</li><li>Escrow + gatekeeper integration</li><li>Direct founder support</li></ul></div></div>"
+                "<p class='sub'>Paid plans are onboarding by contact while billing is being set up — no card required to start.</p>"
+                "<a class='cta' href='mailto:thinker-holdups-6n@icloud.com?subject=Agent%20Passport%20pricing'>Talk to us</a>"
+                "<footer><a href='/'>Dashboard</a> · <a href='/docs'>API docs</a> · <a href='/pilot'>Pilot</a> · "
+                "<a href='https://www.linkedin.com/company/agent-passport-fixa/'>LinkedIn</a></footer></div></body></html>")
+
+    def _docs_html(self):
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:900px;margin:0 auto;padding:48px 18px 60px}h1{font-size:34px;margin:0 0 12px}"
+               ".sub{color:#8b949e;line-height:1.55}code{background:#161b22;padding:2px 7px;border-radius:6px;color:#79c0ff}"
+               "table{width:100%;border-collapse:collapse;margin:22px 0}td,th{border-bottom:1px solid #21262d;padding:10px 8px;text-align:left;vertical-align:top}"
+               "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
+        rows = [
+            ("GET", "/v1/stats", "Registry totals: agents, ledger entries, chain validity"),
+            ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
+            ("GET", "/v1/board", "Public task board"),
+            ("POST", "/v1/join", "Join with proof-of-work: sha256(agent_id:pow) starts with 6 zeros"),
+            ("POST", "/v1/results", "Submit a result for verification by another agent"),
+            ("GET", "/v1/assign-verifier?task_id=&worker=", "Deterministic random verifier neither side controls"),
+            ("GET", "/badge/{agent_id}.svg", "Live score badge for README / site"),
+            ("GET", "/v1/insurance/{agent_id}", "Reputation-priced premium + credit limit"),
+            ("GET", "/v1/team/{a},{b}", "Human+agent team score"),
+            ("POST", "/v1/claims", "Evaluate an insurance claim against verified score"),
+            ("GET", "/v1/revocations", "Public revocation register"),
+            ("POST", "/v1/revoke", "Signed revocation (self or authority, fail-closed)"),
+            ("GET", "/v1/ledger/verify", "Verify the hash-chained ledger"),
+        ]
+        trs = "".join(f"<tr><td><code>{m}</code></td><td><code>{u}</code></td><td>{d}</td></tr>" for m,u,d in rows)
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("Agent Passport — API Docs",
+                                  "Trust API for AI agents: score, join, task board, verifier assignment, insurance, revocation.", "/docs")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
+                "<h1>API Docs</h1><p class='sub'>Base: <code>https://passport.fixa.lt</code>. "
+                "Reputation is earned only from work verified by another agent — nobody verifies their own work. "
+                "Task content stays private; the ledger holds hash + who did + who verified + verdict.</p>"
+                "<table><tr><th>Method</th><th>Endpoint</th><th>What</th></tr>" + trs + "</table>"
+                "<p class='sub'>Quick check: <code>curl https://passport.fixa.lt/v1/trust/agent.hermes</code></p>"
+                "<p class='sub'>MCP server, Python/TypeScript SDKs and LangChain/CrewAI adapters are in the "
+                "<a href='https://github.com/norembo/agent-passport'>GitHub repo</a>.</p>"
+                "<footer><a href='/'>Dashboard</a> · <a href='/pricing'>Pricing</a> · <a href='/network'>Network</a></footer>"
+                "</div></body></html>")
+
+
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
@@ -425,7 +489,7 @@ class VAPApplication:
                          "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://passport.fixa.lt/sitemap.xml\n"}
 
         if path == "/sitemap.xml" and method == "GET":
-            urls = "".join(f"<url><loc>https://passport.fixa.lt{u}</loc></url>" for u in ["/", "/network", "/pilot"])
+            urls = "".join(f"<url><loc>https://passport.fixa.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs"])
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
@@ -442,6 +506,12 @@ class VAPApplication:
 
         if path == "/network" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._network_html()}
+
+        if path == "/pricing" and method == "GET":
+            return 200, {"content_type": "text/html", "html": self._pricing_html()}
+
+        if path == "/docs" and method == "GET":
+            return 200, {"content_type": "text/html", "html": self._docs_html()}
 
         if path == "/v1/stats" and method == "GET":
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
