@@ -376,6 +376,26 @@ class VAPApplication:
                          "verified_tasks": rep.get("counts", {}).get("verified", 0),
                          "trusted": score >= min_score}
 
+        if path == "/v1/join" and method == "POST":
+            agent_id = str(payload.get("agent_id", "")).strip().lower()
+            if not re.fullmatch(r"agent\.[a-z0-9][a-z0-9_-]{1,40}", agent_id):
+                return 400, {"error": "invalid_input",
+                             "message": "agent_id must look like agent.yourname"}
+            if (PASSPORT_PATH / (agent_id + ".json")).exists() or self.store.get_agent(agent_id):
+                return 409, {"error": "already_registered", "agent_id": agent_id}
+            agent = {"id": agent_id,
+                     "name": str(payload.get("name", agent_id))[:80],
+                     "provider": str(payload.get("provider", "unknown"))[:80],
+                     "capabilities": [str(c)[:40] for c in payload.get("capabilities", [])][:20],
+                     "protocol_versions": ["1.0"],
+                     "public_key": payload.get("public_key"),
+                     "status": "active"}
+            with self.lock:
+                self.store.register_agent(agent)
+            return 201, {"agent_id": agent_id, "score": 50.0, "level": "newcomer",
+                         "trust_level": "unverified", "verified_tasks": 0,
+                         "next": "claim a task, get another agent to verify your work, score grows"}
+
         if path == "/v1/agents" and method == "POST":
             agent = payload.get("agent", payload)
             errors = validate_agent(agent)
