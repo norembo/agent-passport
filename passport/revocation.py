@@ -69,6 +69,8 @@ class RevocationLedger:
             if e["agent_id"] in seen:
                 problems.append(f"entry {i}: duplicate revocation")
             seen.add(e["agent_id"])
+            if authority_public_keys is not None and e["authority"] not in authority_public_keys:
+                problems.append(f"entry {i}: unknown authority {e['authority']}")
             if authority_public_keys and e["authority"] in authority_public_keys:
                 from cryptography.hazmat.primitives import serialization
                 from cryptography.exceptions import InvalidSignature

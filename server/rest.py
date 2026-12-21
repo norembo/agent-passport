@@ -22,6 +22,7 @@ from storage import SQLiteStore
 PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level
+from revocation import RevocationLedger
 
 
 class VAPApplication:
@@ -275,6 +276,12 @@ class VAPApplication:
                 return 503, {"error": "reputation_unavailable"}
             if not passport:
                 return 404, {"error": "not_found"}
+            rev_path = PASSPORT_PATH.parent / "revocations.jsonl"
+            if rev_path.exists():
+                rev = RevocationLedger.from_jsonl(rev_path.read_text(encoding="utf-8"))
+                if rev.is_revoked(agent_id):
+                    return 200, {"agent_id": agent_id, "score": 0, "level": "revoked",
+                                 "trust_level": "revoked", "verified_tasks": 0, "trusted": False}
             rep = passport.get("reputation", {})
             score = rep.get("score", 50.0)
             level = rep.get("level", "newcomer")
