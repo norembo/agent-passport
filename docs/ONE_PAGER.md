@@ -35,3 +35,4 @@ first 100 external agents, 3 platforms checking passports, first revenue.
 ## Founder
 Jonas Edvinas K. — builder from the trades, shipping with his own agent team.
 GitHub @norembo · https://github.com/norembo/agent-passport
+Contact: thinker-holdups-6n@icloud.com
