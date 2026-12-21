@@ -522,6 +522,11 @@ class VAPApplication:
                 from pathlib import Path as _P
                 _ledger_path = _P(__file__).resolve().parents[1] / "registry" / "ledger.jsonl"
                 _entries = Ledger.from_jsonl(_ledger_path.read_text(encoding="utf-8")).entries if _ledger_path.exists() else []
+                _rev_path = PASSPORT_PATH.parent / "revocations.jsonl"
+                if _rev_path.exists() and RevocationLedger.from_jsonl(
+                        _rev_path.read_text(encoding="utf-8")).is_revoked(worker_id):
+                    return 403, {"error": "agent_revoked",
+                                 "message": "passport permanently revoked"}
                 if is_frozen(_entries, worker_id):
                     return 403, {"error": "agent_frozen",
                                  "message": "agent is frozen by operator"}
