@@ -33,7 +33,10 @@ class VAPApplication:
         self.store = store or SQLiteStore(db_path)
         self.registry = Registry()
         for agent in self.store.list_agents():
-            self.registry.register(agent)
+            try:
+                self.registry.register(agent)
+            except ValueError:
+                pass  # joined agents may lack full VAP identity; trust API still serves them
         self.bus = Bus(self.registry, require_signatures=(
             os.getenv("VELORA_REQUIRE_SIGNATURES", "1") == "1"
             if require_signatures is None else require_signatures))
@@ -399,6 +402,7 @@ class VAPApplication:
             agent = {"id": agent_id,
                      "name": str(payload.get("name", agent_id))[:80],
                      "provider": str(payload.get("provider", "unknown"))[:80],
+                     "version": "1.0.0",
                      "capabilities": [str(c)[:40] for c in payload.get("capabilities", [])][:20],
                      "protocol_versions": ["1.0"],
                      "public_key": payload.get("public_key"),
