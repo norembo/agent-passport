@@ -222,6 +222,7 @@ class VAPApplication:
         return ("<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>{title}</title><meta name='description' content='{description}'>"
                 "<meta name='robots' content='index,follow'>"
+                "<meta name='google-site-verification' content='j1ffjsPl9GJS0rObe-agErR7sL_gl2I5pB6qGVbFV6M'>"
                 f"<link rel='canonical' href='{url}'>"
                 "<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
                 "<meta property='og:type' content='website'><meta property='og:site_name' content='Agent Passport'>"
