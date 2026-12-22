@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """VELORA VAP REST reference server. Python standard library only."""
+import hashlib
 import json
 import hmac
+import secrets
 import os
 import re
 import threading
@@ -23,7 +25,8 @@ PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
-from assign import assign_verifier, sample_verified_entries
+from assign import (assign_verifier, audit_seed, commitment_for_nonce,
+                    derive_nonce, sample_verified_entries)
 
 GOFUNDME_URL = "https://www.gofundme.com/f/help-build-the-trust-layer-for-ai-agents"
 SUPPORT_TASK = {
@@ -59,6 +62,11 @@ class VAPApplication:
         self.lock = threading.RLock()
         self.enrollment_token = os.getenv("VELORA_ENROLLMENT_TOKEN")
         self.admin_token = os.getenv("VELORA_ADMIN_TOKEN")
+        # Commit-reveal seed entropy. Optional: without it, a random nonce
+        # is generated once per assignment context and persisted (first
+        # call wins). With it, nonces are HMAC-derived, stable across DB
+        # loss / instances. The value is never logged or returned.
+        self.seed_secret = os.getenv("AGENT_PASSPORT_SEED_SECRET") or None
         self._api_key_windows = {}  # key_hash -> (window_start, count)
 
     def close(self):
@@ -76,6 +84,22 @@ class VAPApplication:
     @staticmethod
     def _ledger_path():
         return Path(os.getenv("VELORA_LEDGER_PATH", str(PASSPORT_PATH.parent / "ledger.jsonl")))
+
+    def _seed_nonce(self, context):
+        """(nonce, commitment, source) for an assignment context.
+
+        Unpredictable before first use, stable afterwards: re-calling with
+        the same context returns the same nonce, so the seed cannot be
+        re-rolled to shop for a friendlier verifier/sample.
+        """
+        if self.seed_secret:
+            nonce = derive_nonce(self.seed_secret, context)
+            return nonce, commitment_for_nonce(nonce), "env_hmac"
+        context_hash = hashlib.sha256(context.encode("utf-8")).hexdigest()
+        fresh = secrets.token_hex(32)
+        nonce, commitment = self.store.get_or_create_seed_nonce(
+            context_hash, fresh, commitment_for_nonce(fresh))
+        return nonce, commitment, "persisted_random"
 
     def _passport_response(self, agent_id):
         path = PASSPORT_PATH / (agent_id + ".json")
@@ -481,7 +505,7 @@ class VAPApplication:
             ("POST", "/v1/results", "Submit a result for verification; optional depends_on [task_ids] + inputs [field names]"),
             ("GET", "/v1/dependencies/{task_id}", "Upstream depends_on/inputs + direct downstream tasks"),
             ("GET", "/v1/dependencies?field=roof_year", "Tasks that declared using an input field"),
-            ("GET", "/v1/assign-verifier?task_id=&worker=", "Deterministic random verifier neither side controls"),
+            ("GET", "/v1/assign-verifier?task_id=&worker=", "Commit-reveal random verifier; secret nonce, commitment + reveal in response"),
             ("GET", "/badge/{agent_id}.svg", "Live score badge for README / site"),
             ("GET", "/v1/insurance/{agent_id}", "Reputation-priced premium + credit limit"),
             ("GET", "/v1/team/{a},{b}", "Human+agent team score"),
@@ -490,7 +514,7 @@ class VAPApplication:
             ("POST", "/v1/revoke", "Signed revocation (self or authority, fail-closed)"),
             ("POST", "/v1/dispute", "Challenge a verified outcome; system assigns a different re-verifier"),
             ("POST", "/v1/dispute/resolve", "Assigned auditor upholds or overturns; overturn slashes worker + verifier"),
-            ("GET", "/v1/audit/sample?rate=0.1", "Deterministic random sample of old verified approvals for recheck (preview)"),
+            ("GET", "/v1/audit/sample?rate=0.1", "Audit sample preview (hypothetical) + seed commitment; actual sample uses secret nonce"),
             ("POST", "/v1/audit/sample", "Open recheck tasks for sampled approvals; assigned auditor resolves via /v1/dispute/resolve"),
             ("GET", "/v1/ledger/verify", "Verify the hash-chained ledger"),
             ("GET", "/v1/status", "Registry, chain, billing and API-key status"),
@@ -820,19 +844,27 @@ class VAPApplication:
                     "status": passport.get("status", "active"),
                     "revoked": bool(rev and rev.is_revoked(aid)),
                     "frozen": is_frozen(ledger.entries, aid)})
+            context = f"assign-v2:{task_id}:{worker}:{submitter or ''}:{result_hash}"
+            nonce, commitment, source = self._seed_nonce(context)
             assigned, seed, ranked = assign_verifier(
-                task_id, worker, candidates, ledger_root, result_hash, submitter)
+                task_id, worker, candidates, ledger_root, result_hash, submitter,
+                nonce=nonce)
+            reveal = {"seed": seed, "seed_commitment": commitment,
+                      "seed_nonce_reveal": nonce, "seed_source": source,
+                      "method": ("commit-reveal v2: seed=sha256(assign-v2:task_id:"
+                                 "worker:submitter:result_hash:nonce), "
+                                 "commitment=sha256(seed-commitment:nonce), "
+                                 "lowest sha256(seed:agent_id) wins")}
             if not assigned:
                 return 503, {"error": "no_eligible_verifier", "task_id": task_id,
-                             "worker": worker, "seed": seed, "ledger_root": ledger_root,
-                             "message": "no eligible verifier; task waits, never self-verified"}
+                             "worker": worker, "ledger_root": ledger_root,
+                             "message": "no eligible verifier; task waits, never self-verified",
+                             **reveal}
             return 200, {"task_id": task_id, "worker": worker,
                          "assigned_verifier": assigned["agent_id"],
                          "verifier_score": assigned["score"],
                          "verifier_verified_tasks": assigned["verified_tasks"],
-                         "seed": seed, "ledger_root": ledger_root,
-                         "eligible": ranked,
-                         "method": "sha256(task_id:ledger_root:result_hash), lowest sha256(seed:agent_id) wins"}
+                         "ledger_root": ledger_root, "eligible": ranked, **reveal}
 
         if path == "/v1/join" and method == "POST":
             agent_id = str(payload.get("agent_id", "")).strip().lower()
@@ -1028,7 +1060,10 @@ class VAPApplication:
                     "assigned_agent": auditor,
                     "payload": {"original_entry_id": original["entry_id"], "task_id": original["task_id"],
                                 "worker": original["worker"], "verifier": original["verifier"],
-                                "challenger": challenger, "reason": reason, "auditor": auditor}}
+                                "challenger": challenger, "reason": reason, "auditor": auditor,
+                                "assignment_seed": assign.get("seed"),
+                                "assignment_seed_commitment": assign.get("seed_commitment"),
+                                "assignment_seed_nonce": assign.get("seed_nonce_reveal")}}
             with self.lock:
                 if not self.store.get_agent(challenger):
                     self.store.register_agent({"id": challenger, "name": challenger,
@@ -1115,18 +1150,43 @@ class VAPApplication:
             if ledger.verify_chain():
                 return 503, {"error": "reputation_unavailable"}
             ledger_root = ledger.entries[-1].get("hash", "") if ledger.entries else ""
-            seed = _param("seed", "") or ledger_root
+            label = _param("seed", "")
+            # Commit phase: nonce is fixed for this (label, ledger_root)
+            # context now, but only its commitment is public until opening.
+            nonce, commitment, source = self._seed_nonce(
+                f"audit-sample-v2:{label}" if label
+                else f"audit-sample-v2::{ledger_root}")
             verified = [e for e in ledger.entries
                         if e.get("type") == "task_outcome" and e.get("outcome") == "verified"]
+            if method == "GET":
+                # Hypothetical preview only, from the public label/root.
+                # The actual opened sample mixes in the secret nonce and
+                # will differ; previewing cannot reveal or grind it.
+                preview_seed = label or ledger_root
+                sampled = sample_verified_entries(ledger.entries, rate, preview_seed)
+                preview = [{"entry_id": e["entry_id"], "task_id": e.get("task_id"),
+                            "worker": e.get("worker"), "verifier": e.get("verifier"),
+                            "rank": round(rank, 6)} for rank, e in sampled]
+                return 200, {"rate": rate, "seed": preview_seed, "seed_label": label,
+                             "ledger_root": ledger_root, "preview_only": True,
+                             "seed_commitment": commitment, "seed_source": source,
+                             "verified_entries": len(verified), "sampled": preview,
+                             "method": ("preview: sha256(audit-sample:seed:entry_id)/2^256 < rate "
+                                        "with public seed; opening uses commit-reveal v2 "
+                                        "secret nonce, actual sample will differ")}
+            seed = audit_seed(label, "" if label else ledger_root, nonce)
             sampled = sample_verified_entries(ledger.entries, rate, seed)
             preview = [{"entry_id": e["entry_id"], "task_id": e.get("task_id"),
                         "worker": e.get("worker"), "verifier": e.get("verifier"),
                         "rank": round(rank, 6)} for rank, e in sampled]
-            base = {"rate": rate, "seed": seed, "ledger_root": ledger_root,
+            base = {"rate": rate, "seed": seed, "seed_label": label,
+                    "seed_commitment": commitment, "seed_nonce_reveal": nonce,
+                    "seed_source": source, "ledger_root": ledger_root,
                     "verified_entries": len(verified), "sampled": preview,
-                    "method": "sha256(audit-sample:seed:entry_id)/2^256 < rate; seed defaults to ledger root"}
-            if method == "GET":
-                return 200, base
+                    "method": ("commit-reveal v2: seed=sha256(audit-seed-v2:label:"
+                               "ledger_root_if_unlabelled:nonce), "
+                               "commitment=sha256(seed-commitment:nonce), "
+                               "sha256(audit-sample:seed:entry_id)/2^256 < rate")}
             try:
                 limit = max(1, min(20, int(_param("limit", "5"))))
             except ValueError:
@@ -1170,6 +1230,12 @@ class VAPApplication:
                                     "challenger": "system.audit",
                                     "reason": "random recheck sample",
                                     "auditor": auditor, "audit_seed": seed,
+                                    "audit_seed_label": label,
+                                    "audit_seed_commitment": commitment,
+                                    "audit_seed_nonce": nonce,
+                                    "assignment_seed": assign.get("seed"),
+                                    "assignment_seed_commitment": assign.get("seed_commitment"),
+                                    "assignment_seed_nonce": assign.get("seed_nonce_reveal"),
                                     "audit_rate": rate, "source": "audit_sample"}}
                 with self.lock:
                     if not self.store.get_agent("system.audit"):

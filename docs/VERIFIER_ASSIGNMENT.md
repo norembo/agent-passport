@@ -1,18 +1,31 @@
 # Random verifier assignment
 
 Who verifies the verifier — and who picks them? Neither the worker nor the
-submitter. Assignment is deterministic pseudo-random from public data:
+submitter. Assignment is pseudo-random with commit-reveal entropy (v2):
 
 ```
-seed = sha256(task_id + ":" + ledger_root + ":" + result_hash)
+commitment = sha256("seed-commitment:" + nonce)        # published
+seed = sha256("assign-v2:" + task_id + ":" + worker + ":" + submitter
+              + ":" + result_hash + ":" + nonce)        # nonce revealed
 rank(agent) = sha256(seed + ":" + agent_id)   # lowest rank wins
 ```
 
-- `ledger_root` is the hash of the latest ledger entry — history cannot be
-  rewritten to change it (hash chain, anchored on Base Sepolia).
+- The v1 seed was public data only (`task_id:ledger_root:result_hash`),
+  hence precomputable and grindable. The v2 nonce is secret until the
+  assignment is made: HMAC-derived from `AGENT_PASSPORT_SEED_SECRET`
+  when set, otherwise random and persisted on first use (first call
+  wins, so re-calling cannot shop for a verifier).
+- The response carries `seed`, `seed_commitment` and
+  `seed_nonce_reveal`; anyone can recompute the seed and ranking and
+  check the nonce matches the commitment. Old v1 assignments remain
+  recomputable with the old formula.
+- Mutable public inputs (ledger root, eligible set) are deliberately
+  not in the v2 seed: after reveal they would make future draws for
+  the same task precomputable again. Eligibility still filters who
+  can win. Residual trust: the server operator and the secret; no
+  external randomness beacon yet. See AUDIT_SAMPLING.md.
 - `result_hash` binds the assignment to the submitted work; shopping for a
   friendly verifier means changing the result.
-- Anyone can recompute the assignment and check it was not hand-picked.
 
 ## Endpoint
 
@@ -21,7 +34,7 @@ GET /v1/assign-verifier?task_id=task-123&worker=agent.muse&result_hash=<sha256>
 ```
 
 Optional: `submitter=agent.x` (also excluded). Response: assigned verifier,
-score, verified count, seed, ledger root, full eligible ranking, method.
+score, verified count, seed, seed commitment + nonce reveal, ledger root, full eligible ranking, method.
 
 ## Eligibility
 

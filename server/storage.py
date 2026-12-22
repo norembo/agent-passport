@@ -99,6 +99,10 @@ class SQLiteStore:
                     expires_at REAL NOT NULL, PRIMARY KEY(namespace, identity, nonce)
                 );
                 CREATE INDEX IF NOT EXISTS idx_replay_nonces_expiry ON replay_nonces(expires_at);
+                CREATE TABLE IF NOT EXISTS seed_nonces (
+                    context_hash TEXT PRIMARY KEY, nonce TEXT NOT NULL,
+                    commitment TEXT NOT NULL, created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS api_keys (
                     key_hash TEXT PRIMARY KEY, plan TEXT NOT NULL, label TEXT,
                     rate_per_minute INTEGER NOT NULL DEFAULT 600,
@@ -127,6 +131,18 @@ class SQLiteStore:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def get_or_create_seed_nonce(self, context_hash, nonce, commitment):
+        """First nonce for a context wins, forever: re-calling an assignment
+        endpoint returns the same nonce, so nobody can re-roll the seed."""
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO seed_nonces(context_hash,nonce,commitment,created_at)"
+                " VALUES(?,?,?,?)", (context_hash, nonce, commitment, _now()))
+            row = self._conn.execute(
+                "SELECT nonce, commitment FROM seed_nonces WHERE context_hash=?",
+                (context_hash,)).fetchone()
+            return row["nonce"], row["commitment"]
 
     def _audit(self, actor, event, resource_type=None, resource_id=None, detail=None):
         self._conn.execute("INSERT INTO audit_events(actor,event,resource_type,resource_id,detail,created_at) VALUES(?,?,?,?,?,?)",

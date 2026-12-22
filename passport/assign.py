@@ -1,9 +1,33 @@
-"""Deterministic pseudo-random verifier assignment.
+"""Pseudo-random verifier assignment with commit-reveal entropy.
 
-Neither the worker nor the submitter picks the verifier. The assignment is
-derived from a seed neither side controls alone:
+Neither the worker nor the submitter picks the verifier. Legacy (v1) seed,
+kept only so old assignments stay recomputable:
 
     seed = sha256(task_id + ":" + ledger_root + ":" + result_hash)
+
+That formula is fully predictable from public data: anyone who knows the
+eligible set can precompute the verifier and grind task ids / timing.
+Current (v2) assignments mix in a secret server nonce:
+
+    commitment = sha256("seed-commitment:" + nonce)   # published first
+    seed = sha256("assign-v2:" + task_id + ":" + worker + ":"
+                  + submitter + ":" + result_hash + ":" + nonce)
+
+Mutable public inputs (ledger_root, eligible set) are deliberately NOT in
+the v2 seed: once the nonce is revealed, including them would make every
+future draw for the same task precomputable again (grind by timing).
+Eligibility still filters who can win; the ranking seed is fixed per
+(task, worker, submitter, result).
+
+The nonce is unknown until the assignment is made, so the outcome cannot
+be precomputed or ground by worker/submitter. The commitment is published
+with the assignment and the nonce revealed alongside it, so anyone can
+recompute seed + ranking afterwards and check the nonce was not swapped.
+The nonce is stable per assignment context (derived from a server secret
+or persisted on first use), so re-calling the endpoint cannot shop for a
+different verifier. Residual trust: the server operator could grind a
+fresh context; a fixed server secret (HMAC derivation) removes even that
+for contexts the operator does not re-key. See docs/AUDIT_SAMPLING.md.
 
 - task_id: fixed when the task is published.
 - ledger_root: hash of the latest ledger entry at assignment time; the
@@ -25,13 +49,37 @@ Fallback rules:
   silently falls back to the worker or a hand-picked verifier.
 """
 import hashlib
+import hmac
 
 MIN_VERIFIER_SCORE = 55.0
 MIN_VERIFIER_VERIFIED = 1
 
 
-def assignment_seed(task_id, ledger_root, result_hash=""):
-    material = f"{task_id}:{ledger_root or ''}:{result_hash or ''}"
+def commitment_for_nonce(nonce):
+    return hashlib.sha256(f"seed-commitment:{nonce}".encode("utf-8")).hexdigest()
+
+
+def derive_nonce(secret, context):
+    """Stable per-context nonce from a server secret (never revealed)."""
+    return hmac.new(str(secret).encode("utf-8"), str(context).encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
+def assignment_seed(task_id, ledger_root, result_hash="", nonce=None,
+                    worker="", submitter=None):
+    if nonce is None:  # legacy v1, recompute of old assignments only
+        material = f"{task_id}:{ledger_root or ''}:{result_hash or ''}"
+    else:  # v2: stable context only, see module docstring
+        material = (f"assign-v2:{task_id}:{worker or ''}:{submitter or ''}:"
+                    f"{result_hash or ''}:{nonce}")
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def audit_seed(label, ledger_root, nonce=None):
+    """Effective audit-sample seed; legacy v1 when nonce is None."""
+    if nonce is None:
+        return label or ledger_root or ""
+    material = f"audit-seed-v2:{label or ''}:{ledger_root or ''}:{nonce}"
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -56,10 +104,11 @@ def eligible_verifiers(candidates, worker, submitter=None):
 
 
 def assign_verifier(task_id, worker, candidates, ledger_root, result_hash="",
-                    submitter=None):
+                    submitter=None, nonce=None):
     """Return (assigned_candidate_or_None, seed, ranked_eligible_ids)."""
-    seed = assignment_seed(task_id, ledger_root, result_hash)
     pool = eligible_verifiers(candidates, worker, submitter)
+    seed = assignment_seed(task_id, ledger_root, result_hash, nonce=nonce,
+                           worker=worker, submitter=submitter)
     ranked = sorted(
         pool,
         key=lambda c: hashlib.sha256(
@@ -77,10 +126,11 @@ def sample_rank(entry_id, seed):
 def sample_verified_entries(entries, rate, seed):
     """Pick verified outcomes for random recheck, deterministically.
 
-    An entry is sampled when sample_rank(entry_id, seed) < rate. With the
-    ledger root as seed, nobody can know in advance which old approvals will
-    be rechecked, and anyone can recompute the sample afterwards from public
-    data. Returns [(rank, entry), ...] sorted by rank.
+    An entry is sampled when sample_rank(entry_id, seed) < rate. Callers
+    must pass an unpredictable effective seed (see audit_seed + secret
+    nonce); a public seed such as the bare ledger root is precomputable.
+    Anyone can recompute the sample afterwards from the revealed nonce.
+    Returns [(rank, entry), ...] sorted by rank.
     """
     rate = max(0.0, min(1.0, float(rate)))
     picked = []
