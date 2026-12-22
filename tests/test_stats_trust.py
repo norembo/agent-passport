@@ -36,3 +36,17 @@ class DashboardVerifiedColumnTest(unittest.TestCase):
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
         verified_cell = re.sub(r"<[^>]+>", "", cells[2]).strip()
         self.assertEqual(int(verified_cell), trust["verified_tasks"])
+
+
+class AgentPageTest(unittest.TestCase):
+    def test_agent_page_html(self):
+        app = VAPApplication()
+        status, body = app.dispatch("GET", "/agent/agent.hermes", {}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["content_type"], "text/html")
+        self.assertIn("agent.hermes", body["html"])
+        self.assertIn("verified tasks", body["html"])
+    def test_agent_page_unknown_404(self):
+        app = VAPApplication()
+        status, _ = app.dispatch("GET", "/agent/agent.nobody", {}, {})
+        self.assertEqual(status, 404)

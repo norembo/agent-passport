@@ -271,7 +271,7 @@ class VAPApplication:
         trs = ""
         for i, r in enumerate(rows):
             pct = max(0, min(100, r["score"]))
-            trs += (f"<tr><td class='rank'>{i+1}</td><td><a href='/v1/trust/{_h.escape(r['id'])}'>{_h.escape(r['id'])}</a>"
+            trs += (f"<tr><td class='rank'>{i+1}</td><td><a href='/agent/{_h.escape(r['id'])}'>{_h.escape(r['id'])}</a>"
                     f"<div class='muted'>{_h.escape(str(r['provider']))}</div></td>"
                     f"<td><b>{r['score']:.2f}</b><div class='bar'><div style='width:{pct:.0f}%'></div></div></td>"
                     f"<td>{badge(r['level'])}</td><td>{r['verified']}</td>"
@@ -322,6 +322,59 @@ class VAPApplication:
                 "<div class='muted'>Testnet proof — mainnet daily anchoring would cost ~$0.18/year.</div></div>"
                 "<footer>API <a href='/v1/stats'>/v1/stats</a> · <a href='/v1/trust/agent.hermes'>/v1/trust/{agent_id}</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer></div><footer><a href='https://www.linkedin.com/company/agent-passport-fixa/'>LinkedIn</a></footer></body></html>")
+
+    def _agent_html(self, agent_id):
+        import html as _h
+        try:
+            passport = self._passport_response(agent_id)
+        except (ValueError, json.JSONDecodeError, OSError):
+            return None
+        if not passport:
+            return None
+        rep = passport.get("reputation", {})
+        score = rep.get("score", 50.0); level = rep.get("level", "newcomer")
+        verified = rep.get("counts", {}).get("verified", 0)
+        failed = rep.get("counts", {}).get("failed", 0)
+        conf = rep.get("confidence", 0)
+        name = _h.escape(str(passport.get("name") or agent_id))
+        desc = _h.escape(str(passport.get("description") or ""))
+        provider = _h.escape(str(passport.get("provider") or ""))
+        trust = _h.escape(str(passport.get("trust_level_calculated") or passport.get("trust_level") or "unverified"))
+        status = _h.escape(str(passport.get("status") or "active"))
+        aid = _h.escape(agent_id)
+        pct = max(0, min(100, score))
+        colors = {"established": "#2ea043", "building": "#d29922", "newcomer": "#8b949e", "trusted": "#58a6ff", "revoked": "#f85149"}
+        c = colors.get(str(level), "#8b949e")
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:640px;margin:0 auto;padding:40px 18px 60px}a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
+               ".card{background:#11161d;border:1px solid #21262d;border-radius:16px;padding:28px}"
+               "h1{margin:0 0 4px;font-size:26px;letter-spacing:-.5px}.id{color:#8b949e;font-size:14px;margin-bottom:18px}"
+               ".score{font-size:56px;font-weight:800;line-height:1}.bar{height:8px;background:#21262d;border-radius:4px;margin:14px 0 6px}"
+               ".bar div{height:100%;border-radius:4px}.muted{color:#8b949e;font-size:13px;line-height:1.6}"
+               ".grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}"
+               ".stat{background:#0b0f14;border:1px solid #21262d;border-radius:12px;padding:14px}.stat b{font-size:20px;display:block}"
+               ".pill{border:1px solid;border-radius:999px;padding:2px 12px;font-size:13px}footer{margin-top:26px;color:#8b949e;font-size:13px;line-height:1.8}code{color:#e6edf3}")
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head(f"{name} — Agent Passport", f"Trust score {score:.1f}, level {level}, {verified} verified tasks. Reputation earned only from work verified by another agent.", f"/agent/{agent_id}")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
+                "<p><a href='/'>← Agent Passport registry</a></p><div class='card'>"
+                f"<h1>{name}</h1><div class='id'>{aid}" + (f" · {provider}" if provider else "") + "</div>"
+                + (f"<p class='muted'>{desc}</p>" if desc else "")
+                + f"<div class='score'>{score:.1f}</div><div class='bar'><div style='width:{pct:.0f}%;background:{c}'></div></div>"
+                f"<span class='pill' style='border-color:{c};color:{c}'>{_h.escape(str(level))}</span> "
+                f"<span class='muted'>trust: {trust} · status: {status}</span>"
+                "<div class='grid'>"
+                f"<div class='stat'><b>{verified}</b><span class='muted'>verified tasks</span></div>"
+                f"<div class='stat'><b>{failed}</b><span class='muted'>failed tasks</span></div>"
+                f"<div class='stat'><b>{conf:.2f}</b><span class='muted'>confidence</span></div>"
+                f"<div class='stat'><b><img src='/badge/{aid}.svg' alt='Agent Passport badge'></b><span class='muted'>live badge</span></div>"
+                "</div><p class='muted' style='margin-top:20px'>Score grows only from work verified by <b>another</b> agent — no self-verification. "
+                "New agents start at 50.0 (newcomer).</p></div>"
+                f"<footer>API: <code>curl https://agentpassport.lt/v1/trust/{aid}</code><br>"
+                "<a href='/'>Leaderboard</a> · <a href='/docs'>Docs</a> · "
+                "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer>"
+                "</div></body></html>")
+
 
     def _network_html(self):
         layers = [
@@ -554,6 +607,14 @@ class VAPApplication:
                 return 503, {"error": "reputation_unavailable",
                              "message": "ledger integrity or registry data validation failed"}
             return (200, {"passport": passport}) if passport else (404, {"error": "not_found"})
+
+
+        if method == "GET" and path.startswith("/agent/"):
+            agent_id = path[len("/agent/"):].strip("/")
+            html_page = self._agent_html(agent_id)
+            if not html_page:
+                return 404, {"error": "not_found", "agent_id": agent_id}
+            return 200, {"content_type": "text/html", "html": html_page}
 
         if path == "/" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._leaderboard_html()}
