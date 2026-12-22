@@ -1,4 +1,4 @@
-import os, sys, unittest
+import os, re, sys, unittest
 ROOT=os.path.dirname(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(ROOT,'passport'))
 sys.path.insert(0, os.path.join(ROOT,'server'))
@@ -21,3 +21,18 @@ class StatsTrustTest(unittest.TestCase):
         self.assertEqual(status, 404); self.assertFalse(body["trusted"])
 
 if __name__ == "__main__": unittest.main()
+
+
+class DashboardVerifiedColumnTest(unittest.TestCase):
+    def test_leaderboard_shows_verified_counts(self):
+        app = VAPApplication()
+        status, body = app.dispatch("GET", "/", {}, {})
+        self.assertEqual(status, 200)
+        html = body["html"]
+        # agent.hermes row: verified column must match the trust endpoint, not 0
+        _, trust = app.dispatch("GET", "/v1/trust/agent.hermes", {}, {})
+        self.assertGreater(trust["verified_tasks"], 0)
+        row = re.search(r"agent\.hermes.*?</tr>", html, re.S).group(0)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
+        verified_cell = re.sub(r"<[^>]+>", "", cells[2]).strip()
+        self.assertEqual(int(verified_cell), trust["verified_tasks"])

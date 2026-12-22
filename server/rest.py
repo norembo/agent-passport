@@ -250,7 +250,7 @@ class VAPApplication:
             resp = self._passport_response(aid) or {}
             rep = resp.get("reputation", {})
             rows.append({"score": rep.get("score", 50.0), "id": aid, "provider": pp.get("provider", ""),
-                         "level": rep.get("level", ""), "verified": rep.get("verified_tasks", 0),
+                         "level": rep.get("level", ""), "verified": rep.get("counts", {}).get("verified", 0),
                          "confidence": rep.get("confidence", 0), "status": pp.get("status", ""),
                          "trust": resp.get("trust_level_calculated", pp.get("trust_level", "unverified"))})
         seen = {r["id"] for r in rows}
