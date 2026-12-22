@@ -1,5 +1,13 @@
-import unittest
-from passport.innovations import *
+import importlib.util, pathlib, unittest
+_spec = importlib.util.spec_from_file_location(
+    "innovations", pathlib.Path(__file__).resolve().parents[1] / "passport" / "innovations.py")
+_mod = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_mod)
+insurance_premium = _mod.insurance_premium
+credit_limit = _mod.credit_limit
+route_task = _mod.route_task
+inherited_score = _mod.inherited_score
+team_score = _mod.team_score
+public_revocation = _mod.public_revocation
 class TestInnovations(unittest.TestCase):
     def test_premium_cheaper_with_score(self):
         self.assertLess(insurance_premium(90, 10, 10000), insurance_premium(60, 10, 10000))
