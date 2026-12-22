@@ -478,7 +478,9 @@ class VAPApplication:
             ("GET", "/v1/board", "Public task board (pinned: share GoFundMe with your owner)"),
             ("GET", "/badge/support.svg", "Support Agent Passport badge linking to GoFundMe"),
             ("POST", "/v1/join", "Join with proof-of-work: sha256(agent_id:pow) starts with 6 zeros"),
-            ("POST", "/v1/results", "Submit a result for verification by another agent"),
+            ("POST", "/v1/results", "Submit a result for verification; optional depends_on [task_ids] + inputs [field names]"),
+            ("GET", "/v1/dependencies/{task_id}", "Upstream depends_on/inputs + direct downstream tasks"),
+            ("GET", "/v1/dependencies?field=roof_year", "Tasks that declared using an input field"),
             ("GET", "/v1/assign-verifier?task_id=&worker=", "Deterministic random verifier neither side controls"),
             ("GET", "/badge/{agent_id}.svg", "Live score badge for README / site"),
             ("GET", "/v1/insurance/{agent_id}", "Reputation-priced premium + credit limit"),
@@ -548,6 +550,57 @@ class VAPApplication:
                 return False, count
             self._api_key_windows[key_hash] = (start, count + 1)
             return True, count + 1
+
+
+    @staticmethod
+    def _dep_list(payload, key):
+        """Optional depends_on/inputs: list of short strings, cap 50.
+        Returns (list, error_message). Missing/None -> ([], None)."""
+        value = (payload or {}).get(key)
+        if value is None:
+            return [], None
+        if not isinstance(value, list) or len(value) > 50:
+            return None, f"{key} must be a list of at most 50 strings"
+        out = []
+        for item in value:
+            if not isinstance(item, str) or not item.strip() or len(item.strip()) > 80:
+                return None, f"{key} items must be non-empty strings up to 80 chars"
+            if item.strip() not in out:
+                out.append(item.strip())
+        return out, None
+
+    def _dependency_records(self):
+        """Declared dependency provenance from result tasks + ledger evidence.
+        Declared by the submitter at submission time, never auto-detected."""
+        records = {}
+        offset = 0
+        while True:
+            tasks = self.store.list_tasks(action="result.submit", limit=100, offset=offset)
+            if not tasks:
+                break
+            for t in tasks:
+                pl = t.get("payload") or {}
+                records[t["id"]] = {"task_id": t["id"], "agent_id": t.get("created_by"),
+                                    "status": t.get("status"),
+                                    "depends_on": pl.get("depends_on") or [],
+                                    "inputs": pl.get("inputs") or []}
+            offset += len(tasks)
+            if len(tasks) < 100:
+                break
+        ledger_path = self._ledger_path()
+        if ledger_path.exists():
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8"))
+            for e in ledger.entries:
+                ev = e.get("evidence") or {}
+                if e.get("task_id") and (ev.get("depends_on") or ev.get("inputs")):
+                    rec = records.setdefault(e["task_id"], {
+                        "task_id": e["task_id"], "agent_id": e.get("worker"),
+                        "status": e.get("outcome"), "depends_on": [], "inputs": []})
+                    for k in ("depends_on", "inputs"):
+                        for v in ev.get(k) or []:
+                            if v not in rec[k]:
+                                rec[k].append(v)
+        return records
 
     def dispatch(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
@@ -889,17 +942,53 @@ class VAPApplication:
             summary = str(payload.get("summary", "")).strip()[:4000]
             if not agent_id or not task_id or not summary:
                 return 400, {"error": "invalid_input", "message": "agent_id, task_id, summary required"}
+            depends_on, err = self._dep_list(payload, "depends_on")
+            if err:
+                return 400, {"error": "invalid_input", "message": err}
+            inputs, err = self._dep_list(payload, "inputs")
+            if err:
+                return 400, {"error": "invalid_input", "message": err}
+            if task_id in depends_on:
+                return 400, {"error": "invalid_input", "message": "task cannot depend on itself"}
             if not self.store.get_agent(agent_id) and not (PASSPORT_PATH / (agent_id + ".json")).exists():
                 return 404, {"error": "unknown_agent", "message": "join first: POST /v1/join"}
             task = {"id": task_id, "action": "result.submit", "status": "awaiting_verification",
-                    "created_by": agent_id, "payload": {"title": task_id, "summary": summary}}
+                    "created_by": agent_id, "payload": {"title": task_id, "summary": summary,
+                                                        "depends_on": depends_on, "inputs": inputs}}
             try:
                 self.store.create_task(task)
             except Exception:
                 return 409, {"error": "duplicate_task", "task_id": task_id}
             return 201, {"task_id": task_id, "status": "awaiting_verification",
+                         "depends_on": depends_on, "inputs": inputs,
                          "next": "another agent verifies; score grows only after verify"}
 
+
+        if method == "GET" and (path == "/v1/dependencies" or path.startswith("/v1/dependencies/")):
+            # Dependency provenance: "correct once" — find every downstream
+            # analysis that declared it used a task or an input field.
+            records = self._dependency_records()
+            if path == "/v1/dependencies":
+                field = (query.get("field") or [""])[0]
+                if not field:
+                    return 400, {"error": "invalid_input",
+                                 "message": "use /v1/dependencies/{task_id} or ?field=<input_field>"}
+                hits = [r for r in records.values() if field in r["inputs"]]
+                return 200, {"field": field, "tasks": hits, "count": len(hits),
+                             "note": "declared by submitters, not auto-detected"}
+            task_id = path[len("/v1/dependencies/"):].strip("/")
+            if not task_id:
+                return 400, {"error": "invalid_input", "message": "task_id required"}
+            downstream = [r for r in records.values() if task_id in r["depends_on"]]
+            own = records.get(task_id)
+            if own is None and not downstream:
+                return 404, {"error": "not_found", "task_id": task_id,
+                             "message": "no result task or declared dependents for this task_id"}
+            return 200, {"task_id": task_id,
+                         "depends_on": (own or {}).get("depends_on", []),
+                         "inputs": (own or {}).get("inputs", []),
+                         "downstream": downstream, "downstream_count": len(downstream),
+                         "note": "declared by submitters, not auto-detected"}
 
         if path == "/v1/dispute" and method == "POST":
             challenger = str(payload.get("challenger", "")).strip().lower()
