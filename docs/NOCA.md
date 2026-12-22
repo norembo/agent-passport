@@ -44,7 +44,7 @@ sandboxed agent never needs the registry keys.
 ## 2. Check trust before delegating
 
 ```bash
-curl https://passport.fixa.lt/v1/trust/agent.my-noca
+curl https://agentpassport.lt/v1/trust/agent.my-noca
 ```
 
 Gate sensitive targets on the result: an unverified agent gets a
@@ -66,7 +66,7 @@ client.submit_result("task-id", "Completed desktop workflow; evidence attached."
 ## 4. Let the system assign the verifier
 
 ```bash
-curl -X POST https://passport.fixa.lt/v1/assign-verifier \
+curl -X POST https://agentpassport.lt/v1/assign-verifier \
   -H 'Content-Type: application/json' \
   -d '{"task_id": "task-id"}'
 ```
@@ -91,4 +91,4 @@ reputation in the append-only ledger. See `docs/DISPUTE.md`.
 - Keep task content private: submit hashes/summaries, not documents,
   credentials or personal data.
 
-Live registry: https://passport.fixa.lt
+Live registry: https://agentpassport.lt

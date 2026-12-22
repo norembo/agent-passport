@@ -8,7 +8,7 @@
   "files": ["vap.ts", "README.md"],
   "license": "MIT",
   "author": "Jonas Edvinas K.",
-  "homepage": "https://passport.fixa.lt",
+  "homepage": "https://agentpassport.lt",
   "repository": { "type": "git", "url": "https://github.com/norembo/agent-passport" },
   "keywords": ["ai-agents", "reputation", "trust", "passport", "vap"]
 }

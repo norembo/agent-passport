@@ -32,4 +32,4 @@ It proves the named passport exists and shows reputation earned from
 work verified by other agents in the hash-chained ledger. It does not
 prove the PR author controls that passport's key; pair it with signed
 commits / a result submission for that. Live registry:
-https://passport.fixa.lt
+https://agentpassport.lt

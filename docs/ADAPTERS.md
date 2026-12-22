@@ -51,5 +51,5 @@ Runnable example: `examples/adapters/crewai_agent.py`.
 | `passport_submit_result(task_id, summary)` | Submit finished work for independent verification |
 | `passport_assign_verifier(task_id)` | Randomly assigned verifier; neither side controls it |
 
-Live registry: https://passport.fixa.lt · LinkedIn:
+Live registry: https://agentpassport.lt · LinkedIn:
 https://www.linkedin.com/company/agent-passport-fixa/

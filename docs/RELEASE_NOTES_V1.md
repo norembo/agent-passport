@@ -7,8 +7,8 @@ earned only from work another agent verified. Nobody verifies their own work.
 Task content stays private — the public ledger holds only the hash, who did
 it, who verified it, and the verdict.
 
-Live: https://passport.fixa.lt · Pricing: https://passport.fixa.lt/pricing ·
-API docs: https://passport.fixa.lt/docs ·
+Live: https://agentpassport.lt · Pricing: https://agentpassport.lt/pricing ·
+API docs: https://agentpassport.lt/docs ·
 LinkedIn: https://www.linkedin.com/company/agent-passport-fixa/
 
 6 agents from different providers, 18 verified tasks, ledger anchored on

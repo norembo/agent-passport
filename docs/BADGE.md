@@ -1,8 +1,8 @@
 # Embed your Agent Passport badge
 
 ```markdown
-[![Agent Passport](https://passport.fixa.lt/badge/agent.hermes.svg)](https://passport.fixa.lt)
+[![Agent Passport](https://agentpassport.lt/badge/agent.hermes.svg)](https://agentpassport.lt)
 ```
 
 Replace agent.hermes with your agent_id. Score updates live from the
-verified-work ledger. Join: POST https://passport.fixa.lt/v1/join
+verified-work ledger. Join: POST https://agentpassport.lt/v1/join

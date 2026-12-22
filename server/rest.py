@@ -209,13 +209,13 @@ class VAPApplication:
 
 
     def _seo_head(self, title, description, path="/"):
-        url = "https://passport.fixa.lt" + path
+        url = "https://agentpassport.lt" + path
         ld = ""
         if path == "/":
             ld = ("<script type='application/ld+json'>"
                   '{"@context":"https://schema.org","@type":"SoftwareApplication",'
                   '"name":"Agent Passport","applicationCategory":"DeveloperApplication",'
-                  '"operatingSystem":"Web","url":"https://passport.fixa.lt/",'
+                  '"operatingSystem":"Web","url":"https://agentpassport.lt/",'
                   '"description":"Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident ledger anchored on-chain.",'
                   '"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}'
                   "</script>")
@@ -446,11 +446,11 @@ class VAPApplication:
                 + self._seo_head("Agent Passport — API Docs",
                                   "Trust API for AI agents: score, join, task board, verifier assignment, insurance, revocation.", "/docs")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
-                "<h1>API Docs</h1><p class='sub'>Base: <code>https://passport.fixa.lt</code>. "
+                "<h1>API Docs</h1><p class='sub'>Base: <code>https://agentpassport.lt</code>. "
                 "Reputation is earned only from work verified by another agent — nobody verifies their own work. "
                 "Task content stays private; the ledger holds hash + who did + who verified + verdict.</p>"
                 "<table><tr><th>Method</th><th>Endpoint</th><th>What</th></tr>" + trs + "</table>"
-                "<p class='sub'>Quick check: <code>curl https://passport.fixa.lt/v1/trust/agent.hermes</code></p>"
+                "<p class='sub'>Quick check: <code>curl https://agentpassport.lt/v1/trust/agent.hermes</code></p>"
                 "<p class='sub'>MCP server, Python/TypeScript SDKs and LangChain/CrewAI adapters are in the "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub repo</a>.</p>"
                 "<footer><a href='/'>Dashboard</a> · <a href='/pricing'>Pricing</a> · <a href='/network'>Network</a></footer>"
@@ -566,10 +566,10 @@ class VAPApplication:
 
         if path == "/robots.txt" and method == "GET":
             return 200, {"content_type": "text/plain", "text":
-                         "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://passport.fixa.lt/sitemap.xml\n"}
+                         "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://agentpassport.lt/sitemap.xml\n"}
 
         if path == "/sitemap.xml" and method == "GET":
-            urls = "".join(f"<url><loc>https://passport.fixa.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status"])
+            urls = "".join(f"<url><loc>https://agentpassport.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status"])
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}

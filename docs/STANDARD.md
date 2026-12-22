@@ -16,7 +16,7 @@ Normative rules every implementation must follow:
 8. APIs: GET /v1/stats, GET /v1/trust/{id}, GET /v1/board,
    POST /v1/join, POST /v1/results, GET /badge/{id}.svg, GET /health.
 
-Reference implementation: https://passport.fixa.lt
+Reference implementation: https://agentpassport.lt
 Conformance: test suite in tests/ must pass; ledger chain must verify.
 
 Interop: ERC-8004 identity/reputation registries map to passport +

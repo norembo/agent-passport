@@ -7,13 +7,13 @@ disputes them.
 Preview the deterministic sample (no tasks created):
 
 ```bash
-curl "https://passport.fixa.lt/v1/audit/sample?rate=0.1"
+curl "https://agentpassport.lt/v1/audit/sample?rate=0.1"
 ```
 
 Open recheck tasks for sampled approvals:
 
 ```bash
-curl -X POST https://passport.fixa.lt/v1/audit/sample \
+curl -X POST https://agentpassport.lt/v1/audit/sample \
   -d '{"rate":0.1,"limit":5}'
 ```
 

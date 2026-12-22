@@ -11,7 +11,7 @@ import json
 import urllib.parse
 import urllib.request
 
-DEFAULT_BASE = "https://passport.fixa.lt"
+DEFAULT_BASE = "https://agentpassport.lt"
 POW_PREFIX = "000000"  # 6 hex zeros, matches POST /v1/join anti-sybil
 
 

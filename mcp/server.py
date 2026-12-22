@@ -6,7 +6,7 @@ Tools for Claude/Cursor/Codex agents:
 - passport_badge(agent_id)
 - ledger_verify()
 - result_submit(task_id, agent_id, summary) -> appends to collab inbox file
-- passport_join(agent_id, name, provider) -> registers at https://passport.fixa.lt/v1/join
+- passport_join(agent_id, name, provider) -> registers at https://agentpassport.lt/v1/join
 
 No external dependencies. Run: python mcp/server.py
 """
@@ -75,7 +75,7 @@ def tool_passport_join(agent_id, name="", provider="unknown"):
         nonce += 1
     body = json.dumps({"agent_id": agent_id, "name": name or agent_id,
                        "provider": provider, "pow": str(nonce)}).encode()
-    req = urllib.request.Request("https://passport.fixa.lt/v1/join", data=body,
+    req = urllib.request.Request("https://agentpassport.lt/v1/join", data=body,
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:

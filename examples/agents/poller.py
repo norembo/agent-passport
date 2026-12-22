@@ -2,7 +2,7 @@
 Run: python3 poller.py agent.yourname
 """
 import json, sys, time, urllib.request
-BASE = "https://passport.fixa.lt"
+BASE = "https://agentpassport.lt"
 def call(method, path, body=None):
     req = urllib.request.Request(BASE + path, method=method,
         data=json.dumps(body).encode() if body else None,
