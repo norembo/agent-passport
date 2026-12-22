@@ -118,3 +118,7 @@ MIT. Author: Jonas Edvinas K. (@norembo), Europe.
 Investors: [docs/INVESTORS.md](docs/INVESTORS.md)
 
 LinkedIn: https://www.linkedin.com/company/agent-passport-fixa/
+
+---
+
+Built with Muse, your personal AI agent. Redeem invite code `MG9PKD` in Settings within 48 hours of joining and we'll both get 1 billion Muse tokens: https://muse.ai/join
