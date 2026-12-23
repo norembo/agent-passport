@@ -1,13 +1,17 @@
 """Read-only display layers over verified-work records.
 
 Promoted 2026-12-23 from audited prototypes (task-type matrix,
-failure receipts, auditor reputation) as display only: these views
-never change the reputation score, never write records, and show
-"no evidence" / "unproven" instead of inventing numbers. A task type
-counts only when a verifier confirmed it (task_type_confirmed_by ==
-verifier); untyped historical records stay unclassified.
+failure receipts, auditor reputation, model-version reputation) as
+display only: these views never change the reputation score, never
+write records, and show "no evidence" / "unproven" instead of
+inventing numbers. A task type counts only when a verifier confirmed
+it (task_type_confirmed_by == verifier); untyped historical records
+stay unclassified. Likewise a model version counts only when a
+verifier confirmed it (model_version_confirmed_by == verifier);
+unversioned historical records stay unversioned, never guessed.
 """
 import math
+import unicodedata
 
 CATEGORIES = ("code", "documents", "construction", "payments", "physical")
 PASS_OUTCOMES = {"verified", "pass", "passed"}
@@ -23,9 +27,19 @@ def _outcome(e):
 
 
 def _is_verdict(e):
-    return (bool(e.get("worker")) and bool(e.get("verifier"))
-            and e.get("worker") != e.get("verifier")
+    worker, verifier = e.get("worker"), e.get("verifier")
+    return (bool(worker) and bool(verifier)
+            and str(worker).casefold() != str(verifier).casefold()
             and _outcome(e) in PASS_OUTCOMES | FAIL_OUTCOMES | {"not_checked"})
+
+
+def _task_key(e):
+    task = e.get("task_id")
+    try:
+        hash(task)
+    except TypeError:
+        return ("unhashable", repr(task))
+    return task
 
 
 def task_type_matrix(entries, agent_id):
@@ -43,7 +57,7 @@ def task_type_matrix(entries, agent_id):
         if cat not in CATEGORIES or not confirmed:
             unclassified += 1
             continue
-        task = e.get("task_id")
+        task = _task_key(e)
         if task in seen_tasks:
             continue
         seen_tasks.add(task)
@@ -59,7 +73,7 @@ def task_type_matrix(entries, agent_id):
             cell["verifiers"].append(e["verifier"])
     for cell in cells.values():
         n = cell["passes"] + cell["fails"]
-        cell["verifiers"] = sorted(cell["verifiers"])
+        cell["verifiers"] = sorted(cell["verifiers"], key=str)
         cell["distinct_verifiers"] = len(cell["verifiers"])
         if n:
             # Bayesian mean, neutral prior (2,2) from the prototype.
@@ -81,7 +95,7 @@ def failure_receipts(entries, agent_id):
     for e in _entries(entries):
         if e.get("worker") != agent_id or not _is_verdict(e):
             continue
-        task = e.get("task_id")
+        task = _task_key(e)
         if task in seen:
             continue
         seen.add(task)
@@ -107,7 +121,7 @@ def auditor_reputation(entries, agent_id):
     for e in _entries(entries):
         if e.get("verifier") != agent_id or not _is_verdict(e):
             continue
-        task = e.get("task_id")
+        task = _task_key(e)
         if task in seen:
             continue
         seen.add(task)
@@ -130,9 +144,129 @@ def auditor_reputation(entries, agent_id):
             "note": "Auditor score needs later independent reviews; unreviewed verdicts prove nothing yet."}
 
 
+def _version_label(value):
+    """Normalized display label, or None if not a safe version string.
+
+    NFC + collapsed whitespace; identity is case-folded by the caller.
+    Format/bidi/control characters (Unicode Cf/Cc) are rejected, as in
+    the prototype, so look-alike labels cannot split one version.
+    """
+    if not isinstance(value, str):
+        return None
+    label = " ".join(unicodedata.normalize("NFC", value).split())
+    if not label or len(label) > 128:
+        return None
+    if any(unicodedata.category(ch) in {"Cf", "Cc"} for ch in label):
+        return None
+    return label
+
+
+def _result_score(e):
+    score = e.get("result_score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    if not math.isfinite(score) or not 0 <= score <= 100:
+        return None
+    return float(score)
+
+
+def model_version_reputation(entries, agent_id):
+    """Version chain from verifier-confirmed model_version records.
+
+    Display only, prototype formula: root prior 50; a child inherits
+    min(50 + 0.7 * (parent_effective - 50), 75), and for a weak parent
+    (effective < 50) at most parent_effective + 5. Effective blends the
+    prior (weight 3) with the version's own checked result_scores.
+    Without a confirmed version, or without result_scores, no number
+    is invented: state is no_evidence / unscored and scores are null.
+    Chain order is first confirmed record order in the ledger.
+    """
+    versions = {}
+    order = []
+    unversioned = 0
+    seen = set()
+    for e in _entries(entries):
+        if e.get("worker") != agent_id or not _is_verdict(e):
+            continue
+        task = _task_key(e)
+        if task in seen:
+            continue
+        seen.add(task)
+        label = _version_label(e.get("model_version"))
+        confirmed = e.get("model_version_confirmed_by") == e.get("verifier")
+        if label is None or not confirmed:
+            unversioned += 1
+            continue
+        key = label.casefold()
+        if key not in versions:
+            versions[key] = {"version": label, "passes": 0, "fails": 0,
+                             "not_checked": 0, "verifiers": [], "_scores": [],
+                             "_unscored": 0}
+            order.append(key)
+        v = versions[key]
+        oc = _outcome(e)
+        if oc in PASS_OUTCOMES:
+            v["passes"] += 1
+        elif oc in FAIL_OUTCOMES:
+            v["fails"] += 1
+        else:
+            v["not_checked"] += 1
+            continue
+        score = _result_score(e)
+        if score is None:
+            v["_unscored"] += 1
+        else:
+            v["_scores"].append(score)
+        if e["verifier"] not in v["verifiers"]:
+            v["verifiers"].append(e["verifier"])
+    out = []
+    parent_effective = None
+    for i, key in enumerate(order):
+        v = versions[key]
+        checked = v["passes"] + v["fails"]
+        if i == 0:
+            prior = 50.0
+        elif parent_effective is None:
+            prior = None
+        else:
+            prior = min(50 + 0.7 * (parent_effective - 50), 75.0)
+            if parent_effective < 50:
+                prior = min(prior, parent_effective + 5)
+        if prior is not None and checked and not v["_unscored"]:
+            effective = (3 * prior + sum(v["_scores"])) / (3 + checked)
+            state = "established" if checked >= 5 else "earning"
+        elif prior is not None and not checked:
+            effective = prior
+            state = "inherited_only"
+        else:
+            effective = None
+            state = "unscored"
+        out.append({
+            "version": v["version"],
+            "parent_version": out[-1]["version"] if out else None,
+            "state": state,
+            "inherited_prior": round(prior, 2) if prior is not None else None,
+            "effective_score": round(effective, 2) if effective is not None else None,
+            "prior_share": round(3 / (3 + checked), 3) if effective is not None else None,
+            "passes": v["passes"], "fails": v["fails"],
+            "not_checked": v["not_checked"],
+            "distinct_verifiers": len({str(x) for x in v["verifiers"]}),
+        })
+        # An unearned (inherited_only) version cannot be a parent:
+        # generation churn must not compound inheritance (prototype rule).
+        parent_effective = effective if checked else None
+    return {"state": "no_evidence" if not out else "versioned",
+            "current_version": out[-1]["version"] if out else None,
+            "versions": out,
+            "unversioned_verified_records": unversioned,
+            "note": "Version counts only when confirmed by the verifier; "
+                    "unversioned records are never guessed. Display only."}
+
+
 def layers_view(entries, agent_id):
     return {"agent_id": agent_id, "mode": "read_only_display",
             "affects_reputation_score": False,
             "task_type_matrix": task_type_matrix(entries, agent_id),
             "failure_receipts": failure_receipts(entries, agent_id),
-            "auditor_reputation": auditor_reputation(entries, agent_id)}
+            "auditor_reputation": auditor_reputation(entries, agent_id),
+            "model_version_reputation": model_version_reputation(entries, agent_id)}
