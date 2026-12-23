@@ -213,13 +213,17 @@ def main():
     status, _ = register(agent_id, seed, pub_b64)
     print(f"{agent_id}: registration HTTP {status}; fingerprint {fingerprint(base64.b64decode(pub_b64))}")
 
-    if not args.no_hello and not state.get("hello_sent"):
-        hello_status = send_hello(agent_id, seed)
-        state["hello_sent"] = True
-        atomic_json(key_path, state)
-        print(f"{agent_id}: hello HTTP {hello_status}")
-
+    hello_enabled = not args.no_hello
     while True:
+        if hello_enabled and not state.get("hello_sent"):
+            try:
+                hello_status = send_hello(agent_id, seed)
+                state["hello_sent"] = True
+                atomic_json(key_path, state)
+                print(f"{agent_id}: hello HTTP {hello_status}")
+            except Exception as exc:
+                print(f"{agent_id}: hello pending ({type(exc).__name__}); will retry")
+
         try:
             count = inbox_once(agent_id, seed, args.provider)
             if count:
