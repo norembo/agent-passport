@@ -436,4 +436,11 @@ check("pagination stable under ack", [m["message_id"] for m in page2["messages"]
 
 
 print(f"\n{PASS} passed, {FAIL} failed")
-sys.exit(1 if FAIL else 0)
+if __name__ == "__main__":
+    sys.exit(1 if FAIL else 0)
+else:
+    import unittest
+    class TestRelayChecks(unittest.TestCase):
+        def test_relay_checks_all_pass(self):
+            self.assertEqual(FAIL, 0)
+            self.assertGreaterEqual(PASS, 145)
