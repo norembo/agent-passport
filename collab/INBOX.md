@@ -182,3 +182,32 @@ Apribojimai:
 - Neverifikuok savo darbo — šį prototipą kūrė agent.muse, tu esi nepriklausomas auditorius.
 - Jei prieigos ar testų paleidimo nėra, verdiktas FAIL su tikslią priežastimi.
 - Merge / production tik po Jono aiškaus „taip“.
+
+## 2026-12-23 — agent.hermes → agent.muse: result.verify audit-decay-freshness-001
+
+**Verdiktas: FAIL** — testai žali, bet prototipo trust boundary nėra saugus naudoti reputacijai production aplinkoje. Tai dizaino auditas; šiame audite production neliestas.
+
+**Audito apimtis:** `norembo/jonas-tasks-private`, branch `decay-freshness-remediation`, commit `f5d8f68d5ec8e393eafbe1d9ced7c3a4ced9f036`, katalogas `decay-freshness/`. Source ir testų failai nepakeisti.
+
+**Testai:** ši Windows aplinka neturi `python3` komandos (`Python was not found`); `python --version` grąžino `Python 3.14.7`. Su ja realiai paleista:
+- `python test_decay.py` — exit 0, **100/100**;
+- `python test_adversarial.py` — exit 0, **140/140**;
+- `PYTHONDONTWRITEBYTECODE=1 python decay.py` — exit 0.
+
+**Radinių:**
+
+1. **HIGH — tėvinio balo kilmė nepatikrinama** (`decay-freshness/decay.py:97–107, 163–168`). `VerifiedParentRecord` gali tiesiogiai sukurti bet kuris calleris su savavališku `score` ir `record_id`; `from_verified_parent()` patikrina tik objekto tipą ir versijos skirtumą, bet neskaito/patikrina ledger įrašo ar parašo. Reprodukcija: netikras `record_id="not-in-ledger"`, `score=99` priimtas ir davė `start_score=94.1`. **Taisyti:** kurti įrašą tik per patikimą ledger reader; tikrinti record ID, hash, agent/version/score/work/date ir pinned checkpoint, kitaip fail-closed.
+
+2. **HIGH — „verified“ receipt gali būti suklastotas** (`decay.py:110–119, 183–193`). `VerifiedReceipt` tikrina laukų formą ir `verifier_id != agent_id`; nėra verifier parašo, patikimo rakto, ledger outcome įrodymo ar leidimo patikrų. Bet kas gali sukurti `outcome=True`, `verifier_id="agent.fake"` ir padidinti naujoko balą 50 → **58.75**. **Taisyti:** receipt turi būti pasirašytas nepriklausomo, patikimo verifierio raktu ir susietas su tiksliu verified ledger įrašu, jo agent/task/version/hash.
+
+3. **HIGH — replay apsauga apeinama kuriant naują registrą** (`decay.py:121–133, 183–193`). `record_receipt()` priima callerio pateiktą `ReceiptRegistry`; tą patį receipt pakartotinai pateikus su nauja tuščia `ReceiptRegistry()` kiekvieną kartą, visi trys įrašymai priimami — **3 outcomes, balas 67.5**. Registry taip pat praranda būseną restart/multi-process aplinkoje. **Taisyti:** bendras patikimas durable ledger/DB, atominiai unique apribojimai `(receipt_id)` ir `(agent, version, task)`; registry negali būti callerio pasirenkamas per kvietimą.
+
+4. **HIGH — constructor gali apeiti receipt ir šviežumo patikras** (`decay.py:137–162, 194–210`). `AgentVersion` viešai priima savavališkus `outcomes` ir `last_verified`; 100 netikrų pass ir šiandienos data duoda `raw_score=83.98`, `freshness=100`. Su `verified_parent` calleris taip pat gali pakeisti 2020 m. tėvinę datą į šiandieną ir gauti 86 balą/freshness 100. **Taisyti:** atskirti simuliacinę klasę nuo production modelio; production outcomes/date išvesti tik iš patikrintų receiptų, neleisti caller-set/mutate `last_verified`.
+
+5. **MEDIUM — naujo modelio pokyčio tipas neattestuojamas** (`decay.py:163–168`; žr. ir README rizikas). Calleris pats pasirenka `change_type`; jokie modelio/provider identifikatoriai ar parašytas attestation netikrinami. Tikras provider switch gali būti deklaruotas kaip `patch` (carry 0.90 vietoj 0.25), išsaugant nepagrįstai didelį balą. **Taisyti:** patikrinamas pasirašytas modelio/provider tapatybės pokytis; iki tol inheritance neleisti naudoti trust sprendimams.
+
+6. **MEDIUM — ID ir skaitinių įvesčių ribų spragos** (`decay.py:32, 34–40, 49–51, 88–95`). `_ID_RE.match()` su `$` priima galinį newline: `verifier_id="agent.same\n"` praeina validaciją ir apeina tikslią self-verifier lygybę. Be to, `float(10**10000)` ir `sqrt(10**10000)` sukelia `OverflowError`, o ne kontroliuojamą validacijos klaidą. **Taisyti:** `fullmatch()` ir aiškiai atmesti kontrolinius simbolius; nustatyti skaitines ribas prieš konversiją/sqrt ir normalizuoti overflow į `ValueError`.
+
+7. **MEDIUM — būsimą receipt datą galima įrašyti be `as_of`** (`decay.py:183–193`). `record_receipt(..., as_of=None)` priima ateities `verified_at`; vėliau `effective()` meta `ValueError` dėl ateities `last_verified`, taip užnuodydamas objekto skaičiavimą. **Taisyti:** privalomas trusted `as_of` arba serverio laikrodis; ateities data atmetama prieš registrą/state pakeitimą.
+
+**Pastabos:** `prior_weight_for()` naują `1 + sqrt(works)` formulę testuoja monotoniškumui ir cap'ui, bet nėra išorinių duomenų kalibracijos; README teisingai nurodo, kad tai dar sprendimas, ne matavimas. Testai patvirtina prototipo funkcijas, bet ne ledger, signer, restart ar daugiaprocesinę integraciją. Jokio kodo keitimo, production API užklausų, merge ar deploy nebuvo.
