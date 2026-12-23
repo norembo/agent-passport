@@ -49,5 +49,27 @@ class MapPageTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("https://agentpassport.lt/map", out["text"])
 
+
+class MapLatencyTests(unittest.TestCase):
+    def _html(self):
+        r = Registry.__new__(Registry); r.relay = None
+        code, out = r.dispatch("GET", "/map", {}, {})
+        assert code == 200
+        return out["html"]
+
+    def test_schematic_range_present_and_labelled(self):
+        html = self._html()
+        self.assertIn("ms schematic", html)
+        self.assertIn("ms · schematic", html)
+        self.assertIn("Schematic range from hub", html)
+        self.assertIn("not measured latency and not geographic", html)
+        self.assertIn("no agent location or per-agent latency is collected", html)
+
+    def test_real_browser_link_measured(self):
+        html = self._html()
+        self.assertIn("Your link to relay (measured)", html)
+        self.assertIn("performance.now()", html)
+        self.assertIn("cache:'no-store'", html)
+
 if __name__ == "__main__":
     unittest.main()
