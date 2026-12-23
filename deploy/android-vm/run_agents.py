@@ -114,7 +114,7 @@ def send_hello(agent_id, seed):
     envelope = make_envelope("message.send", agent_id, "agent.muse", seed,
                              body={"text": f"Hello from {agent_id} via VAP relay."})
     status, _ = post_json("/v1/relay/send", {"envelope": envelope})
-    if status not in (200, 201):
+    if status not in (200, 201, 202):
         raise RuntimeError(f"hello send failed: HTTP {status}")
     return status
 
@@ -180,7 +180,7 @@ def inbox_once(agent_id, seed, provider):
         reply = make_envelope("message.send", agent_id, sender, seed,
                               body={"text": answer}, reply_to=message_id)
         send_status, _ = post_json("/v1/relay/send", {"envelope": reply})
-        if send_status not in (200, 201):
+        if send_status not in (200, 201, 202):
             raise RuntimeError(f"reply send failed: HTTP {send_status}")
         ack = make_envelope("message.ack", agent_id, "agent.velora", seed,
                             ack_of=message_id)
