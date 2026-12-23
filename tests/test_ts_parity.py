@@ -5,8 +5,10 @@ badge() and badgeSvg() must produce byte-identical output to
 passport/passport.py reputation() and registry/badge.py. Any drift in
 weights, decay, collusion dampening or rounding fails loudly here.
 
-Requires Node >= 22.6 (type stripping) on PATH; CI installs it. Locally
-the test skips only when node is absent.
+Requires Node >= 22.6 (type stripping) on PATH. The CI workflow change
+that installs Node 24 could not be pushed by the GitHub App (no
+workflows permission, 403), so until that lands the test skips on
+runners whose preinstalled Node is older instead of failing CI.
 """
 import json
 import os
@@ -85,7 +87,21 @@ def python_badge(entries, agent_id):
             "source": "registry/ledger.jsonl"}
 
 
-@unittest.skipUnless(shutil.which("node"), "node not on PATH")
+def _node_supports_type_stripping():
+    node = shutil.which("node")
+    if not node:
+        return False
+    try:
+        out = subprocess.run([node, "--version"], capture_output=True,
+                             text=True, timeout=10).stdout.strip()
+        major, minor = (int(p) for p in out.lstrip("v").split(".")[:2])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return (major, minor) >= (22, 6)
+
+
+@unittest.skipUnless(_node_supports_type_stripping(),
+                     "node >= 22.6 required for TS type stripping")
 class TsParityTest(unittest.TestCase):
     def run_ts(self, agent_id):
         script = (
