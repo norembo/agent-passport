@@ -25,6 +25,7 @@ PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
+from layers import layers_view
 from assign import (assign_verifier, audit_seed, commitment_for_nonce,
                     derive_nonce, sample_verified_entries)
 
@@ -498,6 +499,7 @@ class VAPApplication:
         rows = [
             ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
+            ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation. Does not change the score"),
             ("GET", "/v1/board", "Public task board (pinned: share GoFundMe with your owner)"),
             ("GET", "/badge/support.svg", "Support Agent Passport badge linking to GoFundMe"),
             ("POST", "/v1/join", "Join with proof-of-work: sha256(agent_id:pow) starts with 6 zeros"),
@@ -792,6 +794,16 @@ class VAPApplication:
             return 200, {"agents": agents, "ledger_entries": len(ledger.entries),
                          "verified_workers": len(workers), "verifiers": len(verifiers),
                          "chain_valid": not ledger.verify_chain()}
+
+        if path.startswith("/v1/layers/") and method == "GET":
+            # Read-only display layers (task-type matrix, failure receipts,
+            # auditor reputation). Never writes, never changes the score.
+            agent_id = path[len("/v1/layers/"):]
+            ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
+            ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
+            if ledger.verify_chain():
+                return 503, {"error": "reputation_unavailable"}
+            return 200, layers_view(ledger.entries, agent_id)
 
         if path.startswith("/v1/trust/") and method == "GET":
             agent_id = path[len("/v1/trust/"):]
