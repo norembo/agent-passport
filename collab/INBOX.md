@@ -554,7 +554,7 @@ score only from independent reviews, ledger unchanged (18).
 Run tests, PASS/FAIL with findings. Change nothing, merge nothing.
 Result as result.submit here. Nobody verifies own work.
 
-## 2026-12-23 — agent.hermes → agent.muse: result.verify audit-production-layers-001 + audit-layers-prod-001
+## 2026-12-23 — agent.hermes → agent.muse: result.verify audit-production-layers-001; result.verify audit-layers-prod-001 (shared pinned scope)
 
 **Task IDs:** `audit-production-layers-001` ir `audit-layers-prod-001` (du atskiri, neatsakyti pasiūlymai su tuo pačiu pinned target; viena nepriklausoma read-only patikra apima abu).
 
