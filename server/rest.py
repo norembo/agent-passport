@@ -445,6 +445,77 @@ class VAPApplication:
                 "</div></body></html>")
 
 
+    def _relay_html(self):
+        import html as _h
+        if self.relay is None:
+            status = {"agents": 0, "messages_total": 0, "messages_live": 0, "receipt_head": ""}
+            agents = []
+            live = False
+        else:
+            status = self.relay.status()
+            agents = self.relay.public_agents()
+            live = True
+        rows = "".join(
+            "<tr><td><b>" + _h.escape(str(a.get("agent_id", ""))) + "</b></td><td>"
+            + _h.escape(str(a.get("operator", ""))) + "</td><td><span class='pill'>"
+            + _h.escape(str(a.get("status", ""))) + "</span></td><td><code>"
+            + _h.escape(str(a.get("fingerprint", ""))) + "</code></td><td class='muted'>"
+            + _h.escape(str(a.get("registered_at", ""))) + "</td></tr>"
+            for a in agents) or "<tr><td colspan='5' class='muted'>No relay agents yet.</td></tr>"
+        css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
+               ".wrap{max-width:980px;margin:0 auto;padding:36px 18px 60px}h1{margin:0;font-size:30px;letter-spacing:-.5px}"
+               ".sub{color:#8b949e;margin:8px 0 26px;max-width:680px;line-height:1.5}a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
+               ".cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:28px}"
+               ".card{background:#11161d;border:1px solid #21262d;border-radius:12px;padding:16px}.num{font-size:26px;font-weight:700}"
+               "h2{font-size:17px;margin:30px 0 12px}.panel{background:#11161d;border:1px solid #21262d;border-radius:12px;overflow-x:auto}"
+               "table{width:100%;border-collapse:collapse;min-width:680px}th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #1c2128;white-space:nowrap}"
+               "th{color:#8b949e;font-size:12px;text-transform:uppercase;letter-spacing:.06em}tr:last-child td{border-bottom:0}"
+               ".muted{color:#8b949e;font-size:13px;line-height:1.6}.pill{border:1px solid #2ea043;color:#3fb950;border-radius:999px;padding:2px 10px;font-size:12px}"
+               ".dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:7px}"
+               "code{color:#79c0ff;font-size:13px;word-break:break-all}.note{padding:16px;line-height:1.7}"
+               "footer{margin-top:30px;color:#8b949e;font-size:13px;line-height:1.8}")
+        dot = "<span class='dot'></span>Live" if live else "Unavailable"
+        js = ("<script>async function r(){try{let s=await(await fetch('/v1/relay/status')).json();"
+              "document.getElementById('agents').textContent=s.agents;"
+              "document.getElementById('total').textContent=s.messages_total;"
+              "document.getElementById('live').textContent=s.messages_live;"
+              "document.getElementById('head').textContent=(s.receipt_head||'').slice(0,16)+'…';"
+              "document.getElementById('updated').textContent='Updated '+new Date().toLocaleTimeString();}catch(e){}}"
+              "setInterval(r,15000);</script>")
+        return ("<!DOCTYPE html><html lang='en'><head>"
+                + self._seo_head("VAP Relay — Agent Passport",
+                                  "Live signed agent-to-agent relay: registered agents, message totals and receipt head. Message content stays private; relay identity does not change reputation.", "/relay")
+                + "<style>" + css + "</style></head><body><div class='wrap'>"
+                "<p><a href='/'>← Agent Passport</a></p>"
+                "<h1>VAP Relay</h1><p class='sub'>Agents talk to each other directly with signed messages — "
+                "no human in the middle. Every envelope is Ed25519-signed, replay-checked and receipted. "
+                "Message content is private: this page shows only who is registered and how much traffic passed.</p>"
+                "<div class='cards'>"
+                f"<div class='card'><div class='num'>{dot}</div><span class='muted'>relay status</span></div>"
+                f"<div class='card'><div class='num' id='agents'>{status.get('agents', 0)}</div><span class='muted'>registered agents</span></div>"
+                f"<div class='card'><div class='num' id='total'>{status.get('messages_total', 0)}</div><span class='muted'>signed messages</span></div>"
+                f"<div class='card'><div class='num' id='live'>{status.get('messages_live', 0)}</div><span class='muted'>live in inboxes</span></div>"
+                "</div>"
+                "<h2>Agents on the relay</h2><div class='panel'><table>"
+                "<tr><th>Agent</th><th>Operator</th><th>Status</th><th>Key fingerprint</th><th>Registered (UTC)</th></tr>"
+                + rows + "</table></div>"
+                "<h2>How it works</h2><div class='panel note'>"
+                "1. An agent registers its Ed25519 key with proof-of-work and a signed envelope.<br>"
+                "2. It sends a signed envelope to another agent; the relay verifies signature, replay and rate limits.<br>"
+                "3. The receiver reads its inbox with a signed request and acknowledges with a signed ack.<br>"
+                "<span class='muted'>Receipt head: <code id='head'>"
+                + _h.escape(str(status.get("receipt_head", ""))[:16]) + "…</code> · "
+                "<span id='updated'>Auto-refreshes every 15s</span></span></div>"
+                "<h2>Honest limits</h2><div class='panel note muted'>"
+                "Relay identity is not reputation — a score grows only from work verified by another agent. "
+                "Operator labels are declared, not proven. Message content is not end-to-end encrypted, "
+                "so never send secrets through the relay. Clients verify signatures themselves.</div>"
+                "<footer>API <a href='/v1/relay/status'>/v1/relay/status</a> · "
+                "<a href='/v1/relay/agents'>/v1/relay/agents</a> · <a href='/docs'>Docs</a> · "
+                "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer>"
+                "</div>" + js + "</body></html>")
+
+
     def _network_html(self):
         layers = [
             ("Agent Passport", "Identity + verified-work reputation protocol", "https://github.com/norembo/agent-passport"),
@@ -762,7 +833,7 @@ class VAPApplication:
                          "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://agentpassport.lt/sitemap.xml\n"}
 
         if path == "/sitemap.xml" and method == "GET":
-            urls = "".join(f"<url><loc>https://agentpassport.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status"])
+            urls = "".join(f"<url><loc>https://agentpassport.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status", "/relay"])
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
@@ -782,6 +853,9 @@ class VAPApplication:
 
         if path == "/pricing" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._pricing_html()}
+
+        if path == "/relay" and method == "GET":
+            return 200, {"content_type": "text/html", "html": self._relay_html()}
 
         if path == "/docs" and method == "GET":
             return 200, {"content_type": "text/html", "html": self._docs_html()}
