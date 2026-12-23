@@ -50,6 +50,24 @@ changes the reputation score (`affects_reputation_score: false`).
   `full`. Offline verification cannot see revocations after issue,
   so packages would expire within 90 days.
 
+
+- **Physical work receipt** — on-site evidence for physical work
+  that cannot be checked from a screen. A receipt alone gives 0
+  reputation (`receipt_alone_reputation: 0`, score `null`): only an
+  independent verifier verdict counts, and declaring what was not
+  checked is mandatory. Display only: counts are derived from
+  records already present, and a record counts as a confirmed
+  receipt only when it carries a plain ASCII `receipt_id`, a
+  `receipt_evidence_root` of the form `sha256:<64 lowercase hex>`
+  and `receipt_not_checked_count` between 1 and 100, each confirmed
+  by the verifier (`receipt_confirmed_by` == verifier);
+  `receipt_trust_tier`, when present, must be a known tier.
+  Historical records without receipt fields stay `no_evidence` with
+  counts 0, unconfirmed or malformed receipt fields are counted
+  separately and never guessed, and the same receipt id, evidence
+  root or task counts once. Only aggregate counts are shown — no
+  receipt id, location, address or free-text detail.
+
 Nobody verifies their own work: self-verdicts and self-reviews are
 ignored. Scoring use of these layers needs verified data first and
 a separate explicit approval.

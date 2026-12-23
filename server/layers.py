@@ -1,7 +1,8 @@
 """Read-only display layers over verified-work records.
 
 Promoted 2026-12-23 from audited prototypes (task-type matrix,
-failure receipts, auditor reputation, model-version reputation) as
+failure receipts, auditor reputation, model-version reputation,
+portability proof) and 2026-12-24 (physical work receipt) as
 display only: these views never change the reputation score, never
 write records, and show "no evidence" / "unproven" instead of
 inventing numbers. A task type counts only when a verifier confirmed
@@ -439,6 +440,123 @@ def portability_proof(entries, agent_id, now=None):
     }
 
 
+_RECEIPT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
+_RECEIPT_ROOT_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
+RECEIPT_TRUST_TIERS = ("attested_hardware", "webauthn", "software_key", "none")
+_RECEIPT_FIELDS = ("receipt_id", "receipt_confirmed_by",
+                   "receipt_evidence_root", "receipt_not_checked_count",
+                   "receipt_trust_tier")
+
+
+def physical_work_receipt(entries, agent_id):
+    """Physical-work receipt evidence already on verified-work records.
+
+    Display only, promoted 2026-12-24 from the audited receipt
+    prototype (180 tests, PASS WITH NOTES). A receipt is on-site
+    evidence for physical work that cannot be checked from a screen;
+    a receipt alone gives 0 reputation. Only an independent verifier
+    verdict counts, and nobody verifies their own work.
+
+    This view derives counts only from records already in the record
+    set. A record counts as a confirmed receipt only when it carries
+    every receipt field and the verifier confirmed it
+    (``receipt_confirmed_by == verifier``): a plain ASCII
+    ``receipt_id``, a ``receipt_evidence_root`` of the form
+    ``sha256:<64 lowercase hex>``, and ``receipt_not_checked_count``
+    between 1 and 100 -- declaring what was not checked is mandatory
+    and can never be empty. ``receipt_trust_tier``, when present,
+    must be one of the prototype tiers. Records carrying receipt
+    fields that fail any check are counted as unconfirmed or
+    malformed, never guessed and never echoed: no receipt id, no
+    location, no address and no free-text reason leaves this view,
+    only aggregate counts. The same receipt id, evidence root or
+    task counts once; repeats are counted as duplicates. With no
+    confirmed receipt the state is ``no_evidence`` and the score
+    stays ``null`` -- no number is invented.
+    """
+    passes = fails = not_checked = 0
+    duplicates = 0
+    unconfirmed = 0
+    verifiers = set()
+    by_tier = {tier: 0 for tier in RECEIPT_TRUST_TIERS}
+    by_tier["unspecified"] = 0
+    seen_receipts = set()
+    seen_roots = set()
+    seen_tasks = set()
+    agent_ok = _is_ascii_id(agent_id)
+    for e in _entries(entries):
+        if e.get("worker") != agent_id or not _is_verdict(e):
+            continue
+        if not any(field in e for field in _RECEIPT_FIELDS):
+            continue  # historical record without receipt metadata
+        receipt_id = e.get("receipt_id")
+        root = e.get("receipt_evidence_root")
+        declared = e.get("receipt_not_checked_count")
+        tier = e.get("receipt_trust_tier")
+        valid = (
+            agent_ok
+            and _is_ascii_id(e.get("verifier"))
+            and e.get("receipt_confirmed_by") == e.get("verifier")
+            and isinstance(receipt_id, str)
+            and _RECEIPT_ID_RE.match(receipt_id) is not None
+            and isinstance(root, str)
+            and _RECEIPT_ROOT_RE.match(root) is not None
+            and type(declared) is int and 1 <= declared <= 100
+            and (tier is None or tier in RECEIPT_TRUST_TIERS)
+        )
+        if not valid:
+            unconfirmed += 1
+            continue
+        task = e.get("task_id")
+        task_key = task.casefold() if isinstance(task, str) else None
+        if (receipt_id.casefold() in seen_receipts
+                or root in seen_roots
+                or (task_key is not None and task_key in seen_tasks)):
+            duplicates += 1
+            continue
+        seen_receipts.add(receipt_id.casefold())
+        seen_roots.add(root)
+        if task_key is not None:
+            seen_tasks.add(task_key)
+        oc = _outcome(e)
+        if oc in PASS_OUTCOMES:
+            passes += 1
+        elif oc in FAIL_OUTCOMES:
+            fails += 1
+        else:
+            not_checked += 1
+        verifiers.add(e["verifier"])
+        by_tier[tier if tier is not None else "unspecified"] += 1
+    confirmed = passes + fails + not_checked
+    return {
+        "state": "no_evidence" if confirmed == 0 else "receipts_recorded",
+        "score": None,
+        "receipt_alone_reputation": 0,
+        "confirmed_receipts": confirmed,
+        "verified_passes": passes,
+        "fails": fails,
+        "not_checked": not_checked,
+        "distinct_verifiers": len(verifiers),
+        "by_trust_tier": by_tier,
+        "duplicate_receipt_records": duplicates,
+        "unconfirmed_or_malformed_receipt_records": unconfirmed,
+        "requirements": {
+            "not_checked_mandatory": True,
+            "not_checked_min_items": 1,
+            "independent_verifier_required": True,
+            "verifier_must_differ_from_worker": True,
+            "receipt_alone_gives_reputation": False,
+            "only_independent_verifier_verdict_counts": True,
+        },
+        "note": "A receipt alone gives 0 reputation: only an "
+                "independent verifier verdict counts, and declaring "
+                "what was not checked is mandatory. Display only -- "
+                "counts come from records already present, missing "
+                "or unconfirmed receipt fields are never invented, "
+                "and no location, address or free-text detail is shown.",
+    }
+
+
 def layers_view(entries, agent_id):
     return {"agent_id": agent_id, "mode": "read_only_display",
             "affects_reputation_score": False,
@@ -446,4 +564,5 @@ def layers_view(entries, agent_id):
             "failure_receipts": failure_receipts(entries, agent_id),
             "auditor_reputation": auditor_reputation(entries, agent_id),
             "model_version_reputation": model_version_reputation(entries, agent_id),
-            "portability_proof": portability_proof(entries, agent_id)}
+            "portability_proof": portability_proof(entries, agent_id),
+            "physical_work_receipt": physical_work_receipt(entries, agent_id)}

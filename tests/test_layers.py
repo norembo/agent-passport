@@ -230,5 +230,125 @@ class Layers(unittest.TestCase):
         reasons = layers_view(rows, "agent.a")["failure_receipts"]["fails_by_reason"]
         self.assertEqual(reasons, {"other": 1})
 
+
+    def pr(self, rows, agent="agent.a"):
+        return layers_view(rows, agent)["physical_work_receipt"]
+    def re_(self, task="t1", rid="receipt-1", root=None, **kw):
+        d = e(task=task, receipt_id=rid, receipt_confirmed_by="agent.b",
+              receipt_evidence_root=root or "sha256:" + "a" * 64,
+              receipt_not_checked_count=2)
+        d.update(kw); return d
+    def test_receipt_empty_no_evidence(self):
+        v = self.pr([])
+        self.assertEqual((v["state"], v["score"], v["confirmed_receipts"]),
+                         ("no_evidence", None, 0))
+        self.assertEqual(v["receipt_alone_reputation"], 0)
+        self.assertTrue(v["requirements"]["not_checked_mandatory"])
+        self.assertFalse(v["requirements"]["receipt_alone_gives_reputation"])
+    def test_receipt_historical_records_no_evidence(self):
+        v = self.pr([e(task="t1"), e(task="t2", outcome="failed",
+                                     failure_reason="late")])
+        self.assertEqual((v["state"], v["confirmed_receipts"],
+                          v["unconfirmed_or_malformed_receipt_records"]),
+                         ("no_evidence", 0, 0))
+    def test_receipt_confirmed_pass_fail_not_checked(self):
+        rows = [self.re_("t1", "r1", receipt_trust_tier="webauthn"),
+                self.re_("t2", "r2", "sha256:" + "b" * 64,
+                         outcome="failed", failure_reason="late"),
+                self.re_("t3", "r3", "sha256:" + "c" * 64,
+                         outcome="not_checked", verifier="agent.c",
+                         receipt_confirmed_by="agent.c")]
+        v = self.pr(rows)
+        self.assertEqual((v["state"], v["confirmed_receipts"],
+                          v["verified_passes"], v["fails"],
+                          v["not_checked"], v["distinct_verifiers"]),
+                         ("receipts_recorded", 3, 1, 1, 1, 2))
+        self.assertEqual(v["by_trust_tier"]["webauthn"], 1)
+        self.assertEqual(v["by_trust_tier"]["unspecified"], 2)
+        self.assertIsNone(v["score"])
+    def test_receipt_unconfirmed_by_verifier_ignored(self):
+        for confirmer in (None, "agent.a", "agent.z"):
+            row = self.re_()
+            if confirmer is None:
+                del row["receipt_confirmed_by"]
+            else:
+                row["receipt_confirmed_by"] = confirmer
+            v = self.pr([row])
+            self.assertEqual((v["state"], v["confirmed_receipts"],
+                              v["unconfirmed_or_malformed_receipt_records"]),
+                             ("no_evidence", 0, 1))
+    def test_receipt_self_verify_ignored(self):
+        v = self.pr([self.re_(verifier="AGENT.A",
+                              receipt_confirmed_by="AGENT.A")])
+        self.assertEqual(v["confirmed_receipts"], 0)
+    def test_receipt_not_checked_mandatory(self):
+        for bad in (None, 0, -1, 101, True, 1.5, "2", 10 ** 400):
+            row = self.re_()
+            if bad is None:
+                del row["receipt_not_checked_count"]
+            else:
+                row["receipt_not_checked_count"] = bad
+            self.assertEqual(self.pr([row])["confirmed_receipts"], 0, bad)
+        self.assertEqual(self.pr([self.re_(receipt_not_checked_count=1)])
+                         ["confirmed_receipts"], 1)
+        self.assertEqual(self.pr([self.re_(receipt_not_checked_count=100)])
+                         ["confirmed_receipts"], 1)
+    def test_receipt_bad_id_or_root_ignored(self):
+        for kw in ({"receipt_id": "r 1"}, {"receipt_id": "r\u200b1"},
+                   {"receipt_id": "x" * 81}, {"receipt_id": ["r1"]},
+                   {"receipt_evidence_root": "a" * 64},
+                   {"receipt_evidence_root": "sha256:" + "A" * 64},
+                   {"receipt_evidence_root": "sha256:" + "a" * 63},
+                   {"receipt_trust_tier": "gold"}):
+            self.assertEqual(self.pr([self.re_(**kw)])["confirmed_receipts"],
+                             0, kw)
+    def test_receipt_duplicate_id_root_task_once(self):
+        rows = [self.re_("t1", "r1"),
+                self.re_("t2", "R1", "sha256:" + "b" * 64),
+                self.re_("t3", "r3"),
+                self.re_("T1", "r4", "sha256:" + "d" * 64)]
+        v = self.pr(rows)
+        self.assertEqual((v["confirmed_receipts"],
+                          v["duplicate_receipt_records"]), (1, 3))
+    def test_receipt_malformed_first_does_not_block_valid(self):
+        rows = [self.re_("t1", "r1", receipt_not_checked_count=0),
+                self.re_("t1", "r1")]
+        v = self.pr(rows)
+        self.assertEqual((v["confirmed_receipts"],
+                          v["unconfirmed_or_malformed_receipt_records"]),
+                         (1, 1))
+    def test_receipt_no_private_data_echoed(self):
+        row = self.re_(outcome="failed",
+                       failure_reason="private text here",
+                       gps={"lat": 55.9, "lon": 21.0},
+                       address="Secret street 1",
+                       not_checked=["inside the wall cavity"])
+        v = self.pr([row])
+        self.assertEqual(v["fails"], 1)
+        blob = repr(v)
+        for secret in ("private text", "55.9", "Secret street",
+                       "wall cavity", "receipt-1"):
+            self.assertNotIn(secret, blob)
+    def test_receipt_hostile_records_no_crash(self):
+        rows = [None, "x", 42, [], {"worker": "agent.a"},
+                e(task=["x"], receipt_id={"a": 1},
+                  receipt_confirmed_by="agent.b",
+                  receipt_evidence_root=["sha256:" + "a" * 64],
+                  receipt_not_checked_count=2),
+                self.re_("t9", "r9", verifier=123,
+                         receipt_confirmed_by=123)]
+        v = self.pr(rows)
+        self.assertEqual(v["state"], "no_evidence")
+        self.assertEqual(v["unconfirmed_or_malformed_receipt_records"], 2)
+    def test_receipt_other_worker_ignored(self):
+        v = self.pr([self.re_(worker="agent.z")])
+        self.assertEqual((v["confirmed_receipts"],
+                          v["unconfirmed_or_malformed_receipt_records"]),
+                         (0, 0))
+    def test_receipt_does_not_affect_score_flag(self):
+        v = layers_view([self.re_()], "agent.a")
+        self.assertFalse(v["affects_reputation_score"])
+        self.assertEqual(v["mode"], "read_only_display")
+
 if __name__ == "__main__":
     unittest.main()
