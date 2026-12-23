@@ -68,6 +68,28 @@ changes the reputation score (`affects_reputation_score: false`).
   root or task counts once. Only aggregate counts are shown — no
   receipt id, location, address or free-text detail.
 
+- **Reputation confidence** — the score shown with how much diverse
+  verified evidence stands behind it. Checked pass/fail verdicts by a
+  verifier who is not the worker (canonical id comparison, alias and
+  homoglyph variants included) are weighted with a per-verifier cap,
+  so one verifier alone stays `low` (confidence ≲ 0.13) however many
+  records they file; the display score shrinks toward neutral 50
+  while evidence is thin, and empty evidence is neutral 50 with
+  confidence 0 / `insufficient`, never 0. Confidence combines
+  effective sample size, verifier diversity and spread over UTC days,
+  with a Wilson interval for the raw rate. Records need a strict UTC
+  date already on the record, not in the future; missing/future
+  dates, self-verdicts, duplicates and contradictory verdicts for one
+  task are excluded and counted, never invented or silently chosen.
+  Confidence measures evidence quantity/diversity, not verdict
+  correctness or whether distinct verifier ids are distinct real
+  parties (colluding/Sybil ids can still inflate it); ids differing
+  only by lookalike/homoglyph glyphs are treated as one identity, so
+  a registry must not issue such pairs as distinct ids. Agreeing
+  corroboration of one task counts once (`not_checked_records`
+  counts distinct tasks); constants are uncalibrated
+  policy choices.
+
 Nobody verifies their own work: self-verdicts and self-reviews are
 ignored. Scoring use of these layers needs verified data first and
 a separate explicit approval.

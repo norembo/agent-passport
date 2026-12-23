@@ -2,7 +2,8 @@
 
 Promoted 2026-12-23 from audited prototypes (task-type matrix,
 failure receipts, auditor reputation, model-version reputation,
-portability proof) and 2026-12-24 (physical work receipt) as
+portability proof) and 2026-12-24 (physical work receipt,
+reputation confidence) as
 display only: these views never change the reputation score, never
 write records, and show "no evidence" / "unproven" instead of
 inventing numbers. A task type counts only when a verifier confirmed
@@ -557,6 +558,217 @@ def physical_work_receipt(entries, agent_id):
     }
 
 
+# --- Reputation confidence ---------------------------------------------
+# Promoted 2026-12-24 from the audited reputation-confidence prototype
+# (133 tests, PASS WITH NOTES). Constants are policy choices from the
+# prototype, not measured laws; calibrate before any scoring use.
+_CONF_PRIOR = 2.0          # neutral prior pseudo-count on each side
+_CONF_VERIFIER_CAP = 4.0   # max effective records per verifier
+_CONF_SAMPLE_SCALE = 6.0
+_CONF_DIVERSITY_SCALE = 2.0
+_CONF_TIME_BASE = 0.7
+_CONF_TIME_SCALE = 3.0
+_CONF_WILSON_Z = 1.959963984540054
+_CONF_LABELS = ((0.65, "high"), (0.35, "medium"), (0.10, "low"))
+# Lookalikes folded for identity comparison (from the prototype):
+# Cyrillic/Greek/Armenian/Cherokee/Latin-exotic twins of ASCII letters.
+_CONF_CONFUSABLES = {
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y",
+    "к": "k", "м": "m", "н": "h", "т": "t", "в": "b", "і": "i", "ј": "j",
+    "ѕ": "s", "һ": "h", "ԁ": "d", "п": "n", "э": "e", "є": "e",
+    "ӏ": "l", "Ӏ": "l",
+    "ο": "o", "α": "a", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "κ": "k",
+    "ν": "v", "ε": "e", "μ": "u", "β": "b", "ω": "w", "η": "n", "ι": "i",
+    "ϲ": "c", "Ϲ": "c", "ς": "c", "σ": "c",
+    "օ": "o", "ո": "n", "ս": "u", "հ": "h", "ց": "g",
+    "Ꭺ": "a", "ꭺ": "a",
+    "ɑ": "a", "ɐ": "a", "ə": "e", "ɡ": "g", "ı": "i", "ł": "l", "ø": "o",
+    "đ": "d", "æ": "ae", "œ": "oe", "ð": "d", "þ": "th", "ſ": "s",
+    "ƒ": "f", "ɨ": "i", "ʉ": "u", "ʌ": "v",
+    "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ɢ": "g", "ʜ": "h",
+    "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n", "ᴏ": "o",
+    "ᴘ": "p", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w",
+    "ʏ": "y", "ᴢ": "z",
+}
+# Digit/letter homoglyph classes folded to the digit: 1/l/I, 0/O, 5/S,
+# 8/B. Conservative merging can only merge verifiers, never split one
+# party into many; a registry must not issue legitimately distinct ids
+# differing only by these glyphs (canonical-id note).
+_CONF_HOMOGLYPH = {"l": "1", "i": "1", "o": "0", "s": "5", "b": "8"}
+
+
+def _canonical_id(value):
+    """Canonical identity form, or None if not a usable id string."""
+    if not isinstance(value, str) or len(value) > 256:
+        return None
+    out = []
+    for ch in unicodedata.normalize("NFKD", value):
+        if unicodedata.category(ch) in ("Mn", "Me", "Cf", "Cc"):
+            continue
+        ch = _CONF_CONFUSABLES.get(ch, ch)
+        for folded in ch.casefold():
+            for c in _CONF_CONFUSABLES.get(folded, folded):
+                c = _CONF_HOMOGLYPH.get(c, c)
+                if c.isalnum():
+                    out.append(c)
+    return "".join(out) or None
+
+
+def reputation_confidence(entries, agent_id, now=None):
+    """Score shown with how much verified evidence stands behind it.
+
+    Display only. Checked pass/fail verdicts by a verifier who is not
+    the worker (canonical comparison, alias variants included) are
+    weighted with a per-verifier cap, so one verifier -- however many
+    records they file -- can never create high confidence alone
+    (cap ~0.13, "low"). The display score shrinks toward neutral 50
+    while evidence is thin; confidence combines effective sample
+    size, verifier diversity and spread over UTC days. Empty evidence
+    is neutral 50 with confidence 0 and label "insufficient", never 0.
+
+    Honest limits: confidence measures how much diverse evidence backs
+    the score, not whether verdicts were correct or distinct verifier
+    ids are distinct real parties (colluding/Sybil ids are a registry
+    identity problem). Dates must already be on the record as strict
+    UTC and not in the future; missing/future dates are excluded and
+    counted, never invented. Constants are uncalibrated policy
+    choices. This view never changes the reputation score.
+    """
+    if now is None:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    worker = _canonical_id(agent_id)
+    excluded_self = excluded_future = excluded_no_date = 0
+    malformed = duplicates = not_checked = 0
+    by_task = {}          # canonical task -> set of signatures
+    task_records = {}     # canonical task -> record count
+    not_checked_tasks = set()
+    for e in _entries(entries):
+        if e.get("worker") != agent_id:
+            continue
+        oc = _outcome(e)
+        if oc == "not_checked":
+            verifier = _canonical_id(e.get("verifier"))
+            task = _canonical_id(e.get("task_id"))
+            if (worker is not None and verifier is not None
+                    and verifier != worker and task is not None):
+                not_checked_tasks.add(task)
+            continue
+        if oc not in PASS_OUTCOMES | FAIL_OUTCOMES:
+            continue
+        verifier = _canonical_id(e.get("verifier"))
+        task = _canonical_id(e.get("task_id"))
+        if worker is None or verifier is None or task is None:
+            malformed += 1
+            continue
+        if verifier == worker:
+            excluded_self += 1
+            continue
+        date = e.get("date") or e.get("timestamp") or e.get("created_at")
+        if not _is_strict_utc(date):
+            excluded_no_date += 1
+            continue
+        if date > now:
+            excluded_future += 1
+            continue
+        signature = (verifier, oc in PASS_OUTCOMES, date[:10])
+        by_task.setdefault(task, set()).add(signature)
+        task_records[task] = task_records.get(task, 0) + 1
+    not_checked = len(not_checked_tasks)
+    counted_signatures = []
+    for task, signatures in by_task.items():
+        outcomes = {sig[1] for sig in signatures}
+        if len(outcomes) > 1:
+            # Contradictory verdicts for one task: neither side is
+            # silently chosen; the task is dropped from the evidence.
+            duplicates += task_records[task]
+            continue
+        # Agreeing corroboration counts once, attributed
+        # deterministically to the smallest canonical verifier (and
+        # that verifier's earliest day) so the result is independent
+        # of input order and a non-attributed duplicate cannot
+        # manufacture time spread.
+        attributed = min(sig[0] for sig in signatures)
+        counted_signatures.append(
+            (attributed, outcomes.pop(),
+             min(sig[2] for sig in signatures if sig[0] == attributed)))
+        duplicates += task_records[task] - 1
+    per_verifier = {}
+    buckets = set()
+    pass_count = fail_count = 0
+    for verifier, passed, day in counted_signatures:
+        counts = per_verifier.setdefault(verifier, [0, 0])
+        counts[0 if passed else 1] += 1
+        if passed:
+            pass_count += 1
+        else:
+            fail_count += 1
+        buckets.add(day)
+    pass_eff = fail_eff = 0.0
+    eff_by_verifier = []
+    for verifier in sorted(per_verifier):
+        passes, fails = per_verifier[verifier]
+        total = passes + fails
+        eff_total = _CONF_VERIFIER_CAP * total / (total + _CONF_VERIFIER_CAP)
+        eff_by_verifier.append(eff_total)
+        pass_eff += eff_total * passes / total
+        fail_eff += eff_total * fails / total
+    n_eff = pass_eff + fail_eff
+    counted = pass_count + fail_count
+    base = {
+        "state": "no_evidence" if counted == 0 else "evidence_recorded",
+        "pass_count": pass_count, "fail_count": fail_count,
+        "counted_records": counted, "not_checked_records": not_checked,
+        "distinct_verifiers": len(per_verifier),
+        "time_buckets": len(buckets),
+        "excluded_self_verified": excluded_self,
+        "excluded_future": excluded_future,
+        "excluded_missing_date": excluded_no_date,
+        "malformed_records": malformed,
+        "duplicate_records": duplicates,
+        "note": "Confidence shows how much diverse verified evidence "
+                "backs the score, not whether verdicts were correct. "
+                "One verifier alone stays low however many records "
+                "they file; the display score shrinks toward neutral "
+                "50 while evidence is thin. Distinct verifier ids "
+                "are not proven to be distinct real parties, and "
+                "ids differing only by lookalike glyphs are treated "
+                "as one identity. Display only -- the reputation "
+                "score is unchanged.",
+    }
+    if n_eff <= 0:
+        return {**base, "raw_score": 50.0, "display_score": 50.0,
+                "confidence": 0.0, "label": "insufficient",
+                "interval": [0.0, 100.0], "effective_sample_size": 0.0,
+                "effective_verifiers": 0.0, "unweighted_rate": 50.0}
+    raw = 100.0 * pass_eff / n_eff
+    display = 100.0 * (pass_eff + _CONF_PRIOR) / (n_eff + 2 * _CONF_PRIOR)
+    hhi = sum((eff / n_eff) ** 2 for eff in eff_by_verifier)
+    eff_verifiers = 1.0 / hhi if hhi > 0 else 0.0
+    sample = n_eff / (n_eff + _CONF_SAMPLE_SCALE)
+    diversity = eff_verifiers / (eff_verifiers + _CONF_DIVERSITY_SCALE)
+    time_factor = _CONF_TIME_BASE + (1.0 - _CONF_TIME_BASE) * (
+        len(buckets) / (len(buckets) + _CONF_TIME_SCALE))
+    confidence = min(1.0, max(0.0, sample * diversity * time_factor))
+    label = next((name for threshold, name in _CONF_LABELS
+                  if confidence >= threshold), "insufficient")
+    p = pass_eff / n_eff
+    z2 = _CONF_WILSON_Z ** 2
+    denom = 1.0 + z2 / n_eff
+    centre = (p + z2 / (2.0 * n_eff)) / denom
+    margin = _CONF_WILSON_Z * math.sqrt(
+        p * (1.0 - p) / n_eff + z2 / (4.0 * n_eff * n_eff)) / denom
+    low = 0.0 if pass_eff <= 0 else max(0.0, centre - margin) * 100.0
+    high = 100.0 if pass_eff >= n_eff else min(1.0, centre + margin) * 100.0
+    return {**base, "raw_score": round(raw, 2),
+            "display_score": round(display, 2),
+            "confidence": round(confidence, 4), "label": label,
+            "interval": [round(low, 2), round(high, 2)],
+            "effective_sample_size": round(n_eff, 4),
+            "effective_verifiers": round(eff_verifiers, 4),
+            "unweighted_rate": round(100.0 * pass_count / counted, 2)}
+
+
+
 def layers_view(entries, agent_id):
     return {"agent_id": agent_id, "mode": "read_only_display",
             "affects_reputation_score": False,
@@ -565,4 +777,5 @@ def layers_view(entries, agent_id):
             "auditor_reputation": auditor_reputation(entries, agent_id),
             "model_version_reputation": model_version_reputation(entries, agent_id),
             "portability_proof": portability_proof(entries, agent_id),
-            "physical_work_receipt": physical_work_receipt(entries, agent_id)}
+            "physical_work_receipt": physical_work_receipt(entries, agent_id),
+            "reputation_confidence": reputation_confidence(entries, agent_id)}

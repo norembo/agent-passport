@@ -350,5 +350,95 @@ class Layers(unittest.TestCase):
         self.assertFalse(v["affects_reputation_score"])
         self.assertEqual(v["mode"], "read_only_display")
 
+class Confidence(unittest.TestCase):
+    NOW = "2026-12-24T00:00:00Z"
+    def rc(self, rows, agent="agent.a"):
+        from layers import reputation_confidence
+        return reputation_confidence(rows, agent, now=self.NOW)
+    def row(self, verifier="agent.b", task="t1", outcome="verified",
+            date="2026-12-20T10:00:00Z", **kw):
+        d = {"worker": "agent.a", "verifier": verifier,
+             "outcome": outcome, "task_id": task, "date": date}
+        d.update(kw); return d
+    def test_confidence_no_evidence_neutral(self):
+        v = self.rc([])
+        self.assertEqual((v["state"], v["display_score"], v["confidence"],
+                          v["label"], v["interval"]),
+                         ("no_evidence", 50.0, 0.0, "insufficient",
+                          [0.0, 100.0]))
+    def test_confidence_one_pass_shrinks_to_50(self):
+        v = self.rc([self.row()])
+        self.assertEqual((v["raw_score"], v["display_score"], v["label"]),
+                         (100.0, 58.33, "insufficient"))
+        self.assertLess(v["confidence"], 0.10)
+    def test_confidence_single_verifier_farming_capped_low(self):
+        rows = [self.row(task=f"t{i}",
+                         date=f"2026-12-{1 + i % 20:02d}T10:00:00Z")
+                for i in range(500)]
+        v = self.rc(rows)
+        self.assertEqual(v["label"], "low")
+        self.assertLessEqual(v["confidence"], 0.14)
+        self.assertLess(v["effective_sample_size"], 4.0)
+    def test_confidence_diverse_verifiers_high(self):
+        rows = [self.row(verifier=f"agent.v{i}", task=f"t{i}",
+                         date=f"2026-11-{1 + i % 28:02d}T10:00:00Z")
+                for i in range(50)]
+        v = self.rc(rows)
+        self.assertEqual((v["label"], v["distinct_verifiers"]), ("high", 50))
+        self.assertGreater(v["display_score"], 90)
+    def test_confidence_fail_lowers_display(self):
+        passes = [self.row(verifier=f"agent.v{i}", task=f"t{i}")
+                  for i in range(10)]
+        before = self.rc(passes)["display_score"]
+        after = self.rc(passes + [self.row(verifier="agent.vx",
+                                           task="tx",
+                                           outcome="failed")])
+        self.assertLess(after["display_score"], before)
+        self.assertEqual(after["fail_count"], 1)
+    def test_confidence_self_alias_excluded(self):
+        # homoglyph 1/l and Cyrillic lookalike of the worker id
+        rows = [self.row(verifier="agent.а"),
+                self.row(verifier="AGENT_A", task="t2"),
+                self.row(verifier="agent.b", task="t3")]
+        v = self.rc(rows)
+        self.assertEqual((v["excluded_self_verified"], v["pass_count"]),
+                         (2, 1))
+    def test_confidence_future_and_missing_date_excluded(self):
+        rows = [self.row(date="2027-01-01T00:00:00Z"),
+                self.row(task="t2", date="2026-12-20"),
+                self.row(task="t3")]
+        del rows[1]["date"]
+        v = self.rc(rows)
+        self.assertEqual((v["excluded_future"], v["excluded_missing_date"],
+                          v["pass_count"]), (1, 1, 1))
+    def test_confidence_duplicates_and_contradiction(self):
+        rows = [self.row(), self.row(),
+                self.row(task="t2"), self.row(task="t2", outcome="failed"),
+                self.row(task="t2")]
+        v = self.rc(rows)
+        self.assertEqual((v["pass_count"], v["duplicate_records"]), (1, 4))
+    def test_confidence_corroboration_counts_once(self):
+        rows = [self.row(), self.row(verifier="agent.c"),
+                self.row(date="2026-12-21T10:00:00Z")]
+        v = self.rc(rows)
+        self.assertEqual((v["pass_count"], v["duplicate_records"],
+                          v["distinct_verifiers"]), (1, 2, 1))
+        shuffled = self.rc(list(reversed(rows)))
+        self.assertEqual(v, shuffled)
+    def test_confidence_not_checked_and_hostile_no_crash(self):
+        rows = [None, "x", 42, [], {"worker": "agent.a"},
+                self.row(outcome="not_checked"),
+                self.row(task=["t"], verifier={"a": 1}),
+                self.row(task="t9", verifier=123)]
+        v = self.rc(rows)
+        self.assertEqual((v["state"], v["not_checked_records"],
+                          v["malformed_records"]),
+                         ("no_evidence", 1, 2))
+    def test_confidence_in_layers_view_read_only(self):
+        v = layers_view([self.row()], "agent.a")
+        self.assertFalse(v["affects_reputation_score"])
+        self.assertEqual(v["reputation_confidence"]["pass_count"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
