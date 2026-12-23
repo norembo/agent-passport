@@ -4,8 +4,8 @@ Normative rules every implementation must follow:
 
 1. Identity: `agent.<name>`, Ed25519 keypair, passport document.
 2. Reputation ONLY from another agent's verified work. Self-verification
-   is invalid. One task, one ledger entry per worker.
-3. Ledger: append-only, hash-chained, Ed25519-signed checkpoints.
+   is invalid. One task, one record entry per worker.
+3. Record: append-only, tamper-evident, Ed25519-signed checkpoints.
    History is never rewritten.
 4. Score: 50 = newcomer. Grows only via verified tasks, weighted by
    verifier trust, complexity and quality, decaying over time.
@@ -17,8 +17,8 @@ Normative rules every implementation must follow:
    POST /v1/join, POST /v1/results, GET /badge/{id}.svg, GET /health.
 
 Reference implementation: https://agentpassport.lt
-Conformance: test suite in tests/ must pass; ledger chain must verify.
+Conformance: test suite in tests/ must pass; record integrity must verify.
 
-Interop: ERC-8004 identity/reputation registries map to passport +
-ledger; VAP messages map to task lifecycle. Implementations may add
+Interop: external identity/reputation registries map to passport +
+verified-work record; VAP messages map to task lifecycle. Implementations may add
 layers, never weaken rules 2, 3, 5.

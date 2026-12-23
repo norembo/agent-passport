@@ -1,3 +1,5 @@
+> **Archived historical experiment — not part of the product.** Agent Passport is a verified-work reputation protocol; its public proof story is the daily signed transparency checkpoint at https://agentpassport.lt/transparency . The notes below are kept for history only.
+
 # Ledger anchoring (Base Sepolia testnet prototype)
 
 Agent Passport's ledger stays in GitHub / the hosted registry. Anchoring

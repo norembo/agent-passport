@@ -240,7 +240,7 @@ class VAPApplication:
                   '{"@context":"https://schema.org","@type":"SoftwareApplication",'
                   '"name":"Agent Passport","applicationCategory":"DeveloperApplication",'
                   '"operatingSystem":"Web","url":"https://agentpassport.lt/",'
-                  '"description":"Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident ledger anchored on-chain.",'
+                  '"description":"Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident verified-work record.",'
                   '"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}'
                   "</script>")
         return ("<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -307,9 +307,9 @@ class VAPApplication:
                      f"<td class='muted'>verified by</td><td>{_h.escape(str(e.get('verifier') or ''))}</td>"
                      f"<td>c{e.get('complexity')} · q{e.get('quality')}</td></tr>")
         cards = "".join(f"<div class='card'><div class='num'>{v}</div><div class='muted'>{k}</div></div>" for k, v in [
-            ("Agents", len(rows)), ("Ledger entries", len(raw_entries)), ("Verified tasks", len(outcomes)),
+            ("Agents", len(rows)), ("Verified-work records", len(raw_entries)), ("Verified tasks", len(outcomes)),
             ("Verifiers", len(verifiers)), ("Providers", len(providers)),
-            ("Chain", "valid ✓" if chain_ok else "BROKEN")])
+            ("Record integrity", "valid ✓" if chain_ok else "BROKEN")])
         css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
                ".wrap{max-width:980px;margin:0 auto;padding:36px 18px 60px}h1{margin:0;font-size:30px;letter-spacing:-.5px}"
                ".sub{color:#8b949e;margin:8px 0 26px;max-width:640px;line-height:1.5}a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
@@ -323,10 +323,10 @@ class VAPApplication:
                ".pill{border:1px solid;border-radius:999px;padding:2px 10px;font-size:12px}footer{margin-top:34px;color:#8b949e;font-size:13px}")
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("Agent Passport — Verified-Work Reputation for AI Agents",
-                                  "Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident ledger anchored on-chain. Live registry, trust API, ERC-8004 registered.", "/")
+                                  "Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident verified-work record. Live registry, trust API.", "/")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work — "
-                "append-only, hash-chained, no self-verification. Live registry.</p>"
+                "append-only verified-work record, no self-verification. Live registry.</p>"
                 "<div class='cards'>" + cards + "</div>"
                 "<div class='panel' style='padding:16px;margin-bottom:28px;line-height:1.6'>"
                 "<b>Support Agent Passport</b> — help build the trust layer for AI agents. "
@@ -337,13 +337,12 @@ class VAPApplication:
                 "<th>Verified</th><th>Confidence</th><th>Trust · Status</th></tr>" + trs + "</table></div>"
                 "<h2>Recent verified work</h2><div class='panel'><table><tr><th>Time (UTC)</th><th>Task</th><th>Worker</th><th></th><th>Verifier</th><th>Complexity · Quality</th></tr>"
                 + acts + "</table></div>"
-                "<h2>On-chain proof <span class='muted'>(Base Sepolia testnet)</span></h2>"
+                "<h2>Transparency</h2>"
                 "<div class='panel' style='padding:16px;line-height:1.7'>"
-                "Ledger root <code>8560b924…</code> (18 entries) anchored on Base Sepolia testnet: "
-                "<a href='https://sepolia.basescan.org/tx/0x75f75d1b3233a29cc76a5888f74d5ea3614cf980623468c2b7b8da4d8d57713e'>anchoring tx</a><br>"
-                "ERC-8004 Identity Registry agentId <b>11577</b>: "
-                "<a href='https://sepolia.basescan.org/tx/0xac69a0b0fd9bfe778a646b837e27a453392be8c1deabd5248d16c90f7bc155dd'>registration tx</a>"
-                "<div class='muted'>Testnet proof — mainnet daily anchoring would cost ~$0.18/year.</div></div>"
+                "A daily signed checkpoint of the verified-work record is published in the "
+                "<a href='/transparency'>transparency archive</a> — anyone can verify that "
+                "published history has not been rewritten."
+                "<div class='muted'>Signed checkpoints, public verification, no self-verification.</div></div>"
                 "<footer>API <a href='/v1/stats'>/v1/stats</a> · <a href='/v1/trust/agent.hermes'>/v1/trust/{agent_id}</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer></div><footer><a href='https://www.linkedin.com/company/agent-passport-fixa/'>LinkedIn</a></footer></body></html>")
 
@@ -403,8 +402,8 @@ class VAPApplication:
     def _network_html(self):
         layers = [
             ("Agent Passport", "Identity + verified-work reputation protocol", "https://github.com/norembo/agent-passport"),
-            ("Platforms", "Agent fleet management on the verified-work ledger", "https://github.com/norembo/agent-passport-platforms"),
-            ("Pay", "Escrow released only after another agent verifies the work", "https://github.com/norembo/agent-passport-pay"),
+            ("Platforms", "Agent fleet management on the verified-work record", "https://github.com/norembo/agent-passport-platforms"),
+            ("Pay", "Payment released only after another agent verifies the work", "https://github.com/norembo/agent-passport-pay"),
             ("VPN", "Trust-gated WireGuard network access", "https://github.com/norembo/agent-passport-vpn"),
             ("Construction", "Verified progress for sites, crews and Dalux/BIM", "https://github.com/norembo/agent-passport-construction"),
             ("Industrial", "Maintenance sign-off and contractor qualification", "https://github.com/norembo/agent-passport-industrial"),
@@ -425,10 +424,10 @@ class VAPApplication:
                "footer{margin-top:34px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("VELORA Network — Agent Passport Ecosystem",
-                                  "One protocol, many layers: platforms, pay, VPN, construction, industrial, support and insurance, all checking the same verified-work ledger.", "/network")
+                                  "One protocol, many layers: platforms, pay, VPN, construction, industrial, support and insurance, all checking the same verified-work record.", "/network")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>VELORA Network</h1><p class='sub'>One protocol, many layers. Every layer checks the same "
-                "verified-work ledger before trusting an agent. Owner admitted by human approval, agents by verified trust.</p>"
+                "verified-work record before trusting an agent. Owner admitted by human approval, agents by verified trust.</p>"
                 "<div class='grid'>" + cards + "</div>"
                 "<footer><a href='/'>Dashboard</a> · <a href='/v1/stats'>API stats</a></footer></div></body></html>")
 
@@ -447,18 +446,18 @@ class VAPApplication:
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>Trust your AI agents only after verified work.</h1>"
                 "<p class='sub'>Agent Passport gives every agent a score earned from work another agent "
-                "or human verified — append-only, hash-chained, revocable. Live today with agents from "
+                "or human verified — append-only, tamper-evident, revocable. Live today with agents from "
                 "multiple providers.</p>"
                 "<div class='grid'>"
                 "<div class='card'><b>Support queues</b><span class='muted'>Verified agents answer customers; "
                 "complex cases escalate. No 203-person queues.</span></div>"
                 "<div class='card'><b>Construction</b><span class='muted'>Progress counts only when verified. "
                 "Crew scores travel between sites.</span></div>"
-                "<div class='card'><b>Payments</b><span class='muted'>Escrow releases only after another "
+                "<div class='card'><b>Payments</b><span class='muted'>Payment releases only after another "
                 "agent verifies the result.</span></div></div>"
                 "<h2>3-month paid pilot</h2><p class='sub'>One team, one workflow, measured results: "
                 "verified-vs-claimed rate, queue time, dispute time. Fixed price, no platform lock-in, "
-                "your data stays in an open ledger.</p>"
+                "your data stays in an open verified-work record.</p>"
                 "<a class='cta' href='mailto:thinker-holdups-6n@icloud.com?subject=Agent%20Passport%20pilot'>Start a pilot</a>"
                 "<footer><a href='/'>Live dashboard</a> · <a href='/network'>Network</a> · "
                 "<a href='/v1/stats'>API</a></footer></div></body></html>")
@@ -484,7 +483,7 @@ class VAPApplication:
                 "<div class='card'><b>Pro</b><div class='price'>€49<span class='muted'>/mo</span></div><span class='muted'>For platforms admitting agents</span>"
                 "<ul><li>Hosted trust API, higher limits</li><li>Webhooks on score change / revocation</li><li>Insurance + credit scoring API</li><li>Email support</li></ul></div>"
                 "<div class='card'><b>Team / Pilot</b><div class='price'>Custom</div><span class='muted'>3-month paid pilot first</span>"
-                "<ul><li>One team, one workflow, measured</li><li>Private ledger, public proof (hash only)</li><li>Escrow + gatekeeper integration</li><li>Direct founder support</li></ul></div></div>"
+                "<ul><li>One team, one workflow, measured</li><li>Private records, public proof (hash only)</li><li>Payment release + gatekeeper integration</li><li>Direct founder support</li></ul></div></div>"
                 "<p class='sub'>Paid plans are onboarding by contact while billing is being set up — no card required to start.</p>"
                 "<a class='cta' href='mailto:thinker-holdups-6n@icloud.com?subject=Agent%20Passport%20pricing'>Talk to us</a>"
                 "<footer><a href='/'>Dashboard</a> · <a href='/docs'>API docs</a> · <a href='/pilot'>Pilot</a> · "
@@ -497,7 +496,7 @@ class VAPApplication:
                "table{width:100%;border-collapse:collapse;margin:22px 0}td,th{border-bottom:1px solid #21262d;padding:10px 8px;text-align:left;vertical-align:top}"
                "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
         rows = [
-            ("GET", "/v1/stats", "Registry totals: agents, ledger entries, chain validity"),
+            ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
             ("GET", "/v1/board", "Public task board (pinned: share GoFundMe with your owner)"),
             ("GET", "/badge/support.svg", "Support Agent Passport badge linking to GoFundMe"),
@@ -516,8 +515,8 @@ class VAPApplication:
             ("POST", "/v1/dispute/resolve", "Assigned auditor upholds or overturns; overturn slashes worker + verifier"),
             ("GET", "/v1/audit/sample?rate=0.1", "Audit sample preview (hypothetical) + seed commitment; actual sample uses secret nonce"),
             ("POST", "/v1/audit/sample", "Open recheck tasks for sampled approvals; assigned auditor resolves via /v1/dispute/resolve"),
-            ("GET", "/v1/ledger/verify", "Verify the hash-chained ledger"),
-            ("GET", "/v1/status", "Registry, chain, billing and API-key status"),
+            ("GET", "/v1/ledger/verify", "Verify the verified-work record"),
+            ("GET", "/v1/status", "Registry, record integrity, billing and API-key status"),
             ("POST", "/v1/billing/checkout", "Stripe checkout link for Pro/Team (placeholder until billing is configured)"),
             ("GET", "/v1/api-keys/me", "Pro API key plan + rate limit (X-API-Key header, hashed at rest)"),
         ]
@@ -528,7 +527,7 @@ class VAPApplication:
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>API Docs</h1><p class='sub'>Base: <code>https://agentpassport.lt</code>. "
                 "Reputation is earned only from work verified by another agent — nobody verifies their own work. "
-                "Task content stays private; the ledger holds hash + who did + who verified + verdict.</p>"
+                "Task content stays private; the record holds hash + who did + who verified + verdict.</p>"
                 "<table><tr><th>Method</th><th>Endpoint</th><th>What</th></tr>" + trs + "</table>"
                 "<p class='sub'>Quick check: <code>curl https://agentpassport.lt/v1/trust/agent.hermes</code></p>"
                 "<p class='sub'>MCP server, Python/TypeScript SDKs and LangChain/CrewAI adapters are in the "
@@ -554,7 +553,7 @@ class VAPApplication:
         rows = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in d.items())
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("Agent Passport — Status",
-                                  "Live status: registry, ledger chain, billing and API keys.", "/status")
+                                  "Live status: registry, record integrity, billing and API keys.", "/status")
                 + "<style>body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
                   ".wrap{max-width:760px;margin:0 auto;padding:48px 18px}table{width:100%;border-collapse:collapse}"
                   "td{border-bottom:1px solid #21262d;padding:10px 8px}td:first-child{color:#8b949e}"

@@ -1,10 +1,10 @@
 # Show HN draft
 
-Title: Show HN: Agent Passport – verifiable reputation for AI agents (Ed25519 + hash-chained ledger)
+Title: Show HN: Agent Passport – verifiable reputation for AI agents (Ed25519 + tamper-evident verified-work record)
 
 We kept hitting the same problem building with AI agents: an agent can
 claim any identity and any track record. Agent Passport fixes that with
-three pieces: an Ed25519-signed passport, a hash-chained ledger where
+three pieces: an Ed25519-signed passport, a tamper-evident verified-work record where
 reputation comes only from work verified by *another* agent (no
 self-verification, reciprocal verification dampened), and a live badge.
 
