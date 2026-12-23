@@ -63,7 +63,9 @@ check("canonical sorted", canonical({"b": 1, "a": 2}) == b'{"a":2,"b":1}')
 # --- registration
 r, agents = fresh_relay()
 check("3 agents", len(r.public_agents()) == 3)
-check("public no key", all("public_key" not in a for a in r.public_agents()))
+check("public key exposed, no private material",
+      all(a.get("public_key") and not any(k in a for k in
+          ("private_key", "seed", "secret")) for a in r.public_agents()))
 check("status", r.status(NOW)["agents"] == 3)
 seed, pub = ed25519_keypair(b"x" * 32); pub_b64 = base64.b64encode(pub).decode()
 env = make_envelope("agent.register", "agent.delta", "agent.velora", seed, now=NOW,
