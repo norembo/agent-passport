@@ -174,9 +174,10 @@ class JoinOnboardingTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(home, "identity.json")))
 
     def test_http_base_rejected(self):
-        with self.assertRaises(ValueError):
-            RelayClient("agent.x1", "Lab", os.urandom(32),
-                        base="http://evil.example")
+        for bad in ("http://evil.example", "http://localhost.evil.example",
+                    "http://127.0.0.1.evil.example", "http://localhost@evil.example"):
+            with self.assertRaises(ValueError):
+                RelayClient("agent.x1", "Lab", os.urandom(32), base=bad)
 
 
 if __name__ == "__main__":

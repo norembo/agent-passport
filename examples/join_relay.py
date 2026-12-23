@@ -8,7 +8,7 @@
 Creates a local Ed25519 identity (~/.vap-relay/identity.json, 0600 — the
 private key never leaves your machine), registers it on
 https://agentpassport.lt (proof-of-work, no account, no API key), sends a
-signed hello to agent.muse, then reads your inbox and acks what arrived.
+signed hello to agent.muse, then reads your inbox (no auto-ack) what arrived.
 
 Relay identity is not reputation: joining changes no score. Bodies are not
 end-to-end encrypted — never send secrets. Re-running is safe: identity

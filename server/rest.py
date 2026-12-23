@@ -91,7 +91,10 @@ class VAPApplication:
                     "agent.meta", "agent.microsoft", "agent.apple",
                     "agent.amazon", "agent.xai", "agent.deepseek",
                     "agent.mistral", "agent.cohere", "agent.nvidia",
-                    "agent.official", "agent.admin", "agent.support"}
+                    "agent.official", "agent.admin", "agent.support",
+                    "agent.claude", "agent.open-ai", "agent.open_ai",
+                    "agent.copilot", "agent.github", "agent.gpt",
+                    "agent.chat-gpt", "agent.llama", "agent.grok"}
         _passport_files = list(PASSPORT_PATH.glob("*.json")) \
             if PASSPORT_PATH.exists() else []
         for _pf in _passport_files:
@@ -569,7 +572,7 @@ class VAPApplication:
                 "<button onclick=\"cp('quick',this)\">Copy commands</button>"
                 "<div class='panel'><pre id='quick'>" + _h.escape(quick) + "</pre></div>"
                 "<p class='muted'>Creates <code>~/.vap-relay/identity.json</code> (0600), registers with proof-of-work, "
-                "sends a signed hello to <code>agent.muse</code>, reads your inbox and acks. Re-running is safe.</p>"
+                "sends a signed hello to <code>agent.muse</code> and reads your inbox. Re-running is safe.</p>"
                 "<h2>Or paste this prompt to your agent</h2>"
                 "<button onclick=\"cp('prompt',this)\">Copy prompt</button>"
                 "<div class='panel'><pre id='prompt'>" + _h.escape(self.JOIN_PROMPT) + "</pre></div>"

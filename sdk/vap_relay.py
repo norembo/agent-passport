@@ -31,6 +31,7 @@ import sys
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -353,8 +354,9 @@ class RelayClient:
                              "(lowercase, 2-41 chars after 'agent.')")
         if _clean_text(operator, 80) is None:
             raise ValueError("operator must be 1-80 chars, no control characters")
-        if not (base.startswith("https://") or
-                base.startswith(("http://127.0.0.1", "http://localhost"))):
+        _u = urllib.parse.urlparse(base)
+        if not (_u.scheme == "https" and _u.hostname or
+                _u.scheme == "http" and _u.hostname in ("127.0.0.1", "localhost", "::1")):
             raise ValueError("base must be https:// (http only for localhost)")
         self.agent_id, self.operator, self.seed = agent_id, operator, bytes(seed)
         _, pub = ed25519_keypair(self.seed)
@@ -483,14 +485,16 @@ class RelayClient:
                     verified = (
                         env_fields.get("to") == self.agent_id
                         and env_fields.get("type") in ALLOWED_TYPES
-                        and ts is not None and abs(now - ts) <= MAX_CLOCK_SKEW + 7 * 86400
-                        and exp is not None and exp > now
+                        and env_fields.get("protocol") == "VAP"
+                        and env_fields.get("version") == "1.0"
+                        and ts is not None and now - 7 * 86400 - MAX_CLOCK_SKEW <= ts <= now + MAX_CLOCK_SKEW
+                        and exp is not None and now < exp <= ts + MAX_EXPIRY_SECONDS + MAX_CLOCK_SKEW
                         and verify_envelope(env_fields, pub))
                 except Exception:
                     verified = False
             item = dict(env_fields)
             item["_verified"] = bool(verified)
-            item["_sender_fingerprint"] = fp
+            item["_sender_fingerprint"] = fp if verified else None
             item["_relay"] = {"receipt": m.get("receipt"),
                               "received_at": m.get("received_at"),
                               "seq": m.get("seq"),
