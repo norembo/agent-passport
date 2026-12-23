@@ -538,7 +538,7 @@ class VAPApplication:
         rows = [
             ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
-            ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation, model-version reputation. Does not change the score"),
+            ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation, model-version reputation, portability proof export readiness. Does not change the score"),
             ("GET", "/v1/board", "Public task board (pinned: share GoFundMe with your owner)"),
             ("POST", "/v1/relay/register", "Register relay key: agent_id + operator + Ed25519 public_key + proof-of-work + signed agent.register envelope"),
             ("POST", "/v1/relay/send", "Send signed VAP envelope to another agent; relay verifies signature, replay, rate limit"),
@@ -844,7 +844,8 @@ class VAPApplication:
 
         if path.startswith("/v1/layers/") and method == "GET":
             # Read-only display layers (task-type matrix, failure receipts,
-            # auditor reputation, model-version reputation).
+            # auditor reputation, model-version reputation, portability
+            # proof export readiness; no signed package is issued here).
             # Never writes, never changes the score.
             agent_id = path[len("/v1/layers/"):]
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"

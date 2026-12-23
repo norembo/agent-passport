@@ -11,7 +11,9 @@ verifier confirmed it (model_version_confirmed_by == verifier);
 unversioned historical records stay unversioned, never guessed.
 """
 import math
+import re
 import unicodedata
+from datetime import datetime, timezone
 
 CATEGORIES = ("code", "documents", "construction", "payments", "physical")
 PASS_OUTCOMES = {"verified", "pass", "passed"}
@@ -104,7 +106,13 @@ def failure_receipts(entries, agent_id):
             passes += 1
         elif oc in FAIL_OUTCOMES:
             fails += 1
-            reason = str(e.get("failure_reason") or "other")
+            raw_reason = e.get("failure_reason")
+            # Privacy: only controlled ASCII reason codes are echoed;
+            # free text is bucketed, never returned verbatim.
+            reason = raw_reason if (isinstance(raw_reason, str)
+                                    and re.fullmatch(
+                                        r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}",
+                                        raw_reason)) else "other"
             reasons[reason] = reasons.get(reason, 0) + 1
         else:
             not_checked += 1
@@ -165,6 +173,8 @@ def _result_score(e):
     score = e.get("result_score")
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         return None
+    if isinstance(score, int):
+        return float(score) if 0 <= score <= 100 else None
     if not math.isfinite(score) or not 0 <= score <= 100:
         return None
     return float(score)
@@ -263,10 +273,177 @@ def model_version_reputation(entries, agent_id):
                     "unversioned records are never guessed. Display only."}
 
 
+_ASCII_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
+
+
+def _is_ascii_id(value):
+    return isinstance(value, str) and _ASCII_ID_RE.match(value) is not None
+
+
+def _is_strict_utc(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return parsed.strftime("%Y-%m-%dT%H:%M:%SZ") == value
+
+
+def portability_proof(entries, agent_id, now=None):
+    """Export-readiness for a signed portable reputation package.
+
+    Display only, promoted from the audited portability prototype
+    (241 tests, PASS WITH NOTES). This view does NOT issue a signed
+    package: the prototype signer is pure Python and not constant-time,
+    so it must never hold a production key. Until a production signer
+    (checked library / hardware signer) and a published registry public
+    key exist, signed_package_available stays false.
+
+    A checked record is exportable only when it already carries every
+    field the package format requires: plain ASCII task/worker/verifier
+    ids, a result_score and evidence_hash each confirmed by the
+    verifier (``*_confirmed_by == verifier``), a 64-hex evidence_hash, a
+    strict UTC date, and (for failures) an ASCII reason code with
+    score <= 40. Missing fields are counted, never invented: historical
+    records without result_score/evidence_hash stay not exportable, so
+    completeness is partial and no export score is shown for them.
+    The export score, when shown, is recomputed from exportable records
+    only with the prototype formula (prior 50, weight 3; a failure can
+    never raise the score above the verified+prior base) and is always
+    labelled full / partial / insufficient-data.
+    """
+    total_verified = total_failures = not_checked = 0
+    exportable_verified = []   # score_x100 values
+    exportable_failures = []
+    missing = {"task_id": 0, "verifier": 0, "result_score": 0,
+               "evidence_hash": 0, "date": 0, "reason_code": 0}
+    seen_tasks = set()
+    duplicate_records = 0
+    seen_evidence = set()
+    seen_export_tasks = set()
+    duplicate_evidence = 0
+    agent_ok = _is_ascii_id(agent_id)
+    if now is None:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for index, e in enumerate(_entries(entries)):
+        if e.get("worker") != agent_id or not _is_verdict(e):
+            continue
+        raw_task = e.get("task_id")
+        if raw_task is None:
+            task = ("missing-task", index)  # missing ids never dedup
+        elif isinstance(raw_task, str):
+            task = ("task", raw_task)
+        else:
+            task = ("task", type(raw_task).__name__, repr(raw_task))
+        if task in seen_tasks:
+            # A duplicate/conflicting verdict is never silently dropped
+            # from the claim: it is counted and forces partial below.
+            duplicate_records += 1
+            continue
+        seen_tasks.add(task)
+        oc = _outcome(e)
+        if oc in PASS_OUTCOMES:
+            total_verified += 1
+            failure = False
+        elif oc in FAIL_OUTCOMES:
+            total_failures += 1
+            failure = True
+        else:
+            not_checked += 1
+            continue
+        ok = agent_ok
+        if not _is_ascii_id(e.get("task_id")):
+            missing["task_id"] += 1
+            ok = False
+        if not _is_ascii_id(e.get("verifier")):
+            missing["verifier"] += 1
+            ok = False
+        score = _result_score(e)
+        if e.get("result_score_confirmed_by") != e.get("verifier"):
+            score = None  # unconfirmed score is not exportable evidence
+        if score is None or (failure and score > 40):
+            missing["result_score"] += 1
+            ok = False
+        evidence = e.get("evidence_hash")
+        if e.get("evidence_hash_confirmed_by") != e.get("verifier"):
+            evidence = None
+        if not (isinstance(evidence, str) and _HEX64_RE.match(evidence)):
+            missing["evidence_hash"] += 1
+            ok = False
+        date = e.get("date") or e.get("timestamp") or e.get("created_at")
+        if not _is_strict_utc(date) or date > now:
+            missing["date"] += 1
+            ok = False
+        if failure and not _is_ascii_id(e.get("failure_reason")):
+            missing["reason_code"] += 1
+            ok = False
+        if ok and evidence in seen_evidence:
+            duplicate_evidence += 1
+            ok = False
+        if ok and e["task_id"].casefold() in seen_export_tasks:
+            ok = False
+        if ok:
+            seen_evidence.add(evidence)
+            seen_export_tasks.add(e["task_id"].casefold())
+            target = exportable_failures if failure else exportable_verified
+            target.append(int(round(score * 100)))
+    checked = total_verified + total_failures
+    exportable = len(exportable_verified) + len(exportable_failures)
+    if checked == 0 or exportable == 0:
+        completeness = "partial" if checked else "full"
+        score_label = "insufficient-data"
+        export_score = None
+        state = "no_evidence" if checked == 0 else "not_ready"
+    else:
+        completeness = ("full" if exportable == checked
+                        and duplicate_records == 0
+                        and total_verified <= 500 and total_failures <= 500
+                        else "partial")
+        score_label = completeness
+        base = (3 * 5000 + sum(exportable_verified)) / (3 + len(exportable_verified))
+        capped = sum(min(f, base) for f in exportable_failures)
+        export_score = round(
+            (3 * 5000 + sum(exportable_verified) + capped)
+            / (3 + exportable) / 100, 2)
+        if total_verified > 500 or total_failures > 500:
+            export_score = None  # no single package could carry it
+        state = "ready_unsigned" if completeness == "full" else "partial"
+    return {
+        "state": state,
+        "signed_package_available": False,
+        "signing": "not_configured",
+        "completeness": completeness,
+        "score_label": score_label,
+        "export_score": export_score,
+        "total_verified_records": total_verified,
+        "total_failure_records": total_failures,
+        "not_checked_records": not_checked,
+        "exportable_verified_records": len(exportable_verified),
+        "exportable_failure_records": len(exportable_failures),
+        "not_exportable_records": checked - exportable,
+        "duplicate_evidence_hash_records": duplicate_evidence,
+        "duplicate_records": duplicate_records,
+        "agent_id_valid": agent_ok,
+        "missing_fields": missing,
+        "max_records_per_list": 500,
+        "max_validity_days": 90,
+        "note": "Read-only export readiness only: no signed package is "
+                "issued here and the score is unchanged. A record counts "
+                "as exportable only with verifier-confirmed result_score "
+                "and evidence_hash and a date already on the record; missing "
+                "fields are counted, never invented. Offline verification "
+                "cannot see revocations after issue, so packages expire "
+                "within 90 days.",
+    }
+
+
 def layers_view(entries, agent_id):
     return {"agent_id": agent_id, "mode": "read_only_display",
             "affects_reputation_score": False,
             "task_type_matrix": task_type_matrix(entries, agent_id),
             "failure_receipts": failure_receipts(entries, agent_id),
             "auditor_reputation": auditor_reputation(entries, agent_id),
-            "model_version_reputation": model_version_reputation(entries, agent_id)}
+            "model_version_reputation": model_version_reputation(entries, agent_id),
+            "portability_proof": portability_proof(entries, agent_id)}
