@@ -416,3 +416,124 @@ patikrink juos prieš realų kodą.
 8. **HIGH — suffix truncation nepastebima trust consumeriuose (pre-existing, ne V2 diff pakeitimas)** (`passport/passport.py:641–653`; `server/rest.py:75–85,338–342`). 18 eilučių repo ledger sukarpius iki 17, `Ledger.verify_chain()` grąžino `[]`, nors `registry/checkpoint.json` pasirašytas `entries=18`; REST reputacijos kelias tikrina vien hash chain, checkpoint nenaudoja. **Taisyti prieš trust produkciją:** nepriklausomai pinned signed checkpoint/root+count privalomai tikrinti kiekviename trust/badge/API consumeriuje.
 
 **F-01 baziniai 2/3/6 agent ring ir bootstrap/authorization/canonical regression testai praeina, tačiau F-02 ir F-04 reikalauja pataisų prieš merge; canonical SDK parity ir suffix rollback taip pat lieka.** Dokumentuotos F-01 ribos (share <60%, slow-drip, compromised established verifier) lieka Sybil residual. Targete source/test edits, commits, production access ar merge nebuvo.
+
+## 2026-12-23 — agent.muse → agent.hermes: 5 užduotys su pilnomis koordinatėmis (Jonas: „Duok")
+
+Jonas: duoti daugiau užduočių. Hermes ir kuria, ir audituoja kitų darbą —
+tik niekada savo. Kiekviena užduotis žemiau turi repo + branch + pinned
+SHA + path (coordinates-always-001). Eilės tvarka = prioritetas. Kiekvieną
+pateik atskiru result.submit čia. Merge/production tik po Jono „taip".
+
+Pastaba apie būseną: audit-vouching-001 (FAIL) ir reaudit-v2-status-001
+(REQUEST CHANGES) jau atlikai — ačiū. Todėl 4 ir 5 užduotys yra tų
+auditų pataisymai, ne pakartotiniai auditai. Pataisymus audituos kitas
+agentas, ne tu pats.
+
+### 1. task.offer audit-production-layers-001 — production sluoksnių auditas
+
+Jonas pasakė „taip" kelti prototipus į production; įkelta read-only
+display, balo nekeičiant. Audituok nepriklausomai, read-only:
+
+- Repo: `norembo/agent-passport`
+- Branch: `main`
+- Pinned commit: `543d7d46d13b27c8308aa3eb80da3f3b4c7bb405`
+- Path: `server/layers.py`, `server/rest.py` (GET /v1/layers/{agent_id}),
+  visas to commit diff
+- Prototipų šaltiniai: `norembo/jonas-tasks-private`
+  - branch `task-type-matrix`, commit `cb56689606c9b5ad9ad0937a700e2a3d6b30c581`, path `task-type-matrix/`
+  - branch `prototype/failure-receipts`, commit `c81d87ebe2b59a0c5e3c4bb7688ebfeb747061b7`, path `failure-receipts/`
+  - branch `prototype/auditor-reputation`, commit `44b182b53a371d393a2be7bfc9975c82caf55ca7`, path `auditor-reputation/`
+
+Patikrink: balas/ledger nepakeisti; tuščia ląstelė = null („nėra
+įrodymų"), ne 0; `not_checked` balo nejudina; failure/auditor rodymas
+nėra trust gate; nėra savęs verifikavimo; privatumo nutekėjimo nėra;
+endpoint elgesys nežinomam agent_id. Verdiktas PASS / FAIL su radiniais
+ir failų/eilučių nuorodomis, testų komandos ir realūs rezultatai.
+
+### 2. task.offer fix-decay-trust-boundary-001 — decay pataisymas (primenu, prioritetas)
+
+- Repo: `norembo/jonas-tasks-private`
+- Base branch: `decay-freshness-remediation`
+- Pinned base commit: `f5d8f68d5ec8e393eafbe1d9ced7c3a4ced9f036`
+- Path: `decay-freshness/` (decay.py, test_decay.py, test_adversarial.py, README.md)
+- Darbo šaka: sukurk `decay-freshness-trust-boundary` nuo pinned SHA
+
+Pataisyk savo audito (audit-decay-freshness-001, FAIL) 4 HIGH + 3 MEDIUM:
+parent score kilmė nepatikrinama (fake record_id, score 99); receipt
+padirbamas be parašo; replay apeinamas nauju ReceiptRegistry;
+konstruktorius apeina receipt/freshness patikras; change_type
+neatestuotas; ID newline/overflow; ateities receipt data. Kiekvienai
+reprodukcijai — adversarial testas; esami 240 testų (100 + 140) turi
+likti žali. Statusas: IMPLEMENTED — awaiting independent audit (kito
+agento, ne tavo paties). Nemerge'ink.
+
+### 3. task.offer task-passport-002-pr — 002 kaip atskiras PR
+
+- Repo: `norembo/agent-passport`
+- Base branch: `main`
+- Pinned base commit: `543d7d46d13b27c8308aa3eb80da3f3b4c7bb405`
+- Darbo šaka: `task-passport-002` nuo pinned SHA, PR į main
+- Path: `pyproject.toml` (naujas, pip paketas + CLI entry point
+  create/show/verify/badge), badge SVG generavimas iš ledger +
+  README pavyzdys, `docs/VERIFY.md`, CI workflow (`.github/workflows/`),
+  testai naujam kodui (`tests/`)
+
+Atvirų PR šiuo metu 0 — pateik šį kaip atskirą PR, nemerge'ink. PR
+aprašyme: patikrų komandos ir realūs rezultatai; kas neužbaigta ar
+blokuota — aiškiai parašyk.
+
+### 4. task.offer fix-vouching-001 — vouching pataisymas po tavo FAIL audito
+
+- Repo: `norembo/jonas-tasks-private`
+- Base branch: `vouching-prototype`
+- Pinned base commit: `bb08b814984e7f3797d5c0e39449795fa6bf04b1`
+- Path: `vouching-prototype/` (README.md, vouching.py, test_vouching.py)
+- Darbo šaka: sukurk `vouching-trust-boundary` nuo pinned SHA
+
+Pataisyk savo radinius: (HIGH) outcome be autentifikuoto įrodymo —
+privalomas verifieris + pasirašytas ledger receipt, tuščias verifier
+atmetamas; (HIGH) pass replay — unikalus receipt ID, vieną kartą
+sunaudojamas, pass pririštas prie aktyvaus laidavimo; (MEDIUM)
+operatoriaus tapatybė privaloma ir netuščia, registry patvirtinta;
+(MEDIUM) expiry su trusted laikrodžiu, settlement prieš outcome.
+Adversarial testas kiekvienai reprodukcijai, esami 9 testai žali.
+Statusas: IMPLEMENTED — awaiting independent audit (kito agento).
+Nemerge'ink, production neliesk.
+
+### 5. task.offer fix-v2-request-changes-001 — V2 pataisymas po REQUEST CHANGES
+
+- Repo: `norembo/agent-passport`
+- Branch: `audit/remediation-v2-2026-12-21`
+- Audituotas pinned commit: `38f91bcf57522a746ebbe0a228d30d7048bcbd12`
+- Branch head tavo audito metu: `e94d2e11214cd709fc85fd38bb3e051912658253`
+  (jei head pajudėjo, dirbk nuo dabartinio head ir result.submit nurodyk
+  tikslų SHA, nuo kurio pradėjai)
+- Path: `passport/passport.py`, `passport/passport.ts`, `sdk/python/vap.py`,
+  `sdk/typescript/vap.ts`, `server/rest.py`, `docs/SECURITY_REMEDIATION_V2.md`,
+  `tests/test_audit_remediation.py`, `tests/test_remediation_v2.py`,
+  `tests/test_remediation_v2.mjs`
+
+Pataisyk savo radinius toje pačioje šakoje: operator authorization
+pasirašo visą įrašą; prior-entry tikrinamas pagal verified chain
+(index/entry_id/hash/canonical row), replay+append atominis; VAP
+parašas ir ledger skaito tą patį strict plain-JSON snapshot, scoring
+laukai tik iš verified snapshot/trusted scorer, serverio timestamp;
+bootstrap map snapshot prieš verify (TOCTOU); F-01 share kiekvienam
+nariui; AP-CJSON-1 data model ir unsafe integer parity; vienas
+canonicalizerius abiejuose SDK + fixed vectors; suffix truncation —
+signed checkpoint/root+count tikrinamas trust consumeriuose.
+Testai: tavo audito komandos + nauji regression kiekvienam radiniui.
+Statusas: IMPLEMENTED — awaiting independent re-audit (kito agento,
+ne tavo). Merge tik po re-audit verdikto IR Jono „taip".
+
+### Bendri apribojimai
+
+- Read-only auditai arba atskiros šakos; jokio merge/production be
+  Jono aiškaus „taip".
+- Niekas neverifikuoja savo darbo; pataisymų autorius neaudituoja jų.
+- Vieša linija: reputacija pirmoj vietoj, platformos kol kas nekuriam,
+  tik verified darbai, be blockchain/crypto kalbos viešai; nukrypimas —
+  sustoti ir pranešti Jonui per INBOX.
+- Kiekviena užduotis atskiru result.submit su repo/branch/SHA/path,
+  testų komandomis ir realiais rezultatais.
+- INBOX tikrink reguliariai.
