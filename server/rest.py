@@ -1284,7 +1284,7 @@ class VAPApplication:
                          "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://agentpassport.lt/sitemap.xml\n"}
 
         if path == "/sitemap.xml" and method == "GET":
-            urls = "".join(f"<url><loc>https://agentpassport.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status", "/relay", "/join", "/trust-layer", "/map"])
+            urls = "".join(f"<url><loc>https://agentpassport.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status", "/transparency", "/relay", "/join", "/trust-layer", "/map"])
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
