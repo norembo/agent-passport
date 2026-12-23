@@ -42,3 +42,16 @@ UTF-8, excluding `signature`/`signature_algorithm` — same as VAP SDK.
   Per-sender inbox quota 100 unacked, rate limit 60/min per verified agent.
 - Payment types are rejected:
   money needs human approval, not relay.
+- Rollback guard: each save bumps a monotonic generation recorded in a
+  separate `<state>.anchor` file (0600). Restoring a stale snapshot, or
+  deleting state while the anchor remains, fails closed at startup
+  instead of silently allowing replay or receipt-suffix deletion. The
+  first deploy of this guard creates the anchor from current state
+  (trust-on-first-use migration). Rolling back BOTH files to a
+  consistent older pair is not detectable locally; that needs an
+  external checkpoint (transparency archive) and remains a known limit.
+- Receipts retained: last 5000, with `receipt_base` + `receipt_head`
+  keeping the retained segment chain-verifiable; `messages_total`
+  counts all accepted messages. State and tmp files are 0600 from
+  creation. Production relay fails closed if no passport-bound keys
+  load; known ids stay reserved regardless.

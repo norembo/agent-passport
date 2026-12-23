@@ -79,7 +79,13 @@ class VAPApplication:
         # Passport-bound keys: known agents can only register with their
         # passport Ed25519 key; known ids without a key stay reserved.
         import base64 as _b64
-        bound_keys, reserved = {}, {"agent.jonas"}
+        # Known passport identities stay reserved even if every lookup
+        # below fails: without a bound key they must never become
+        # first-come registrations (Hermes HIGH, conditional deploy risk).
+        bound_keys = {}
+        reserved = {"agent.jonas", "agent.hermes", "agent.muse",
+                    "agent.chatgpt", "agent.gemini", "agent.myliupalanga",
+                    "agent.velora"}
         _passport_files = list(PASSPORT_PATH.glob("*.json")) \
             if PASSPORT_PATH.exists() else []
         for _pf in _passport_files:
@@ -99,16 +105,27 @@ class VAPApplication:
                 reserved.add(_pf.stem)  # fail closed per-file
         try:
             for _a in self.store.list_agents(limit=500):
-                if _a.get("id") not in bound_keys:
-                    reserved.add(_a.get("id"))
+                _aid = _a.get("id")
+                if isinstance(_aid, str) and _aid not in bound_keys:
+                    reserved.add(_aid)
         except Exception:
-            pass
-        reserved.discard(None)
-        try:
-            self.relay = Relay(state_path=relay_state, bound_keys=bound_keys,
-                               reserved_ids=reserved)
-        except Exception:
-            self.relay = None  # relay fails closed; rest of site stays up
+            _store_lookup_failed = True
+        else:
+            _store_lookup_failed = False
+        # Drop malformed ids so one bad record cannot disable the relay;
+        # known ids above are well-formed and stay reserved.
+        reserved = {r for r in reserved
+                    if isinstance(r, str) and re.fullmatch(r"agent\.[a-z0-9][a-z0-9_-]{1,40}", r)}
+        if relay_state is not None and (not bound_keys or _store_lookup_failed):
+            # Production relay with no passport-bound keys = identity
+            # takeover surface. Fail closed; rest of site stays up.
+            self.relay = None
+        else:
+            try:
+                self.relay = Relay(state_path=relay_state, bound_keys=bound_keys,
+                                   reserved_ids=reserved)
+            except Exception:
+                self.relay = None  # relay fails closed; rest of site stays up
         # MCP bridge for ChatGPT Plus/Codex: read tools public, write tools
         # fail-closed unless MCP_RELAY_TOKEN + MCP_RELAY_SEED_B64 are set.
         self.mcp = (McpRelay.from_env(self.relay, make_envelope, solve_pow,

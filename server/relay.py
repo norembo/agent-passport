@@ -210,6 +210,9 @@ MAX_ENVELOPE_BYTES = 32768
 MAX_CLOCK_SKEW = 300
 MAX_EXPIRY_SECONDS = 7 * 86400
 POW_ZEROS = 5
+MAX_RECEIPTS = 5000      # retained receipt segment; head/base keep chain verifiable
+MAX_AGENTS = 10000
+MAX_BLOCKS = 10000
 TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 
 
@@ -341,8 +344,21 @@ class Relay:
         self.rate_per_minute = rate_per_minute
         self.inbox_cap = inbox_cap
         self.sender_quota = sender_quota
-        self.reserved_ids = RESERVED_IDS | set(reserved_ids or ())
-        self.bound_keys = dict(bound_keys or {})  # agent_id -> public_key b64 (passport-bound)
+        reserved = set()
+        for rid in (reserved_ids or ()):
+            if not isinstance(rid, str) or not AGENT_RE.fullmatch(rid):
+                raise ValueError("reserved_ids must be agent ids")
+            reserved.add(rid)
+        self.reserved_ids = RESERVED_IDS | reserved
+        self.bound_keys = {}
+        for aid, pub_b64 in dict(bound_keys or {}).items():
+            if not isinstance(aid, str) or not AGENT_RE.fullmatch(aid):
+                raise ValueError("bound_keys keys must be agent ids")
+            # Fail closed on a malformed bound key: a bad binding must
+            # never silently become first-come registration.
+            validate_public_key(base64.b64decode(pub_b64, validate=True)
+                                if isinstance(pub_b64, str) else b"")
+            self.bound_keys[aid] = pub_b64
         self.lock = threading.RLock()
         self.agents = {}
         self.messages = []
@@ -351,9 +367,17 @@ class Relay:
         self.blocks = set()
         self.acks = {}
         self.receipt_head = "0" * 64
+        self.receipt_base = "0" * 64   # head before first retained receipt
+        self.messages_total = 0
+        self.generation = 0             # monotonic save counter (rollback guard)
         self._rate = {}
+        self._broken = False  # set after post-replace save failure
+        self.anchor_path = (state_path + ".anchor") if state_path else None
         if state_path and os.path.exists(state_path):
             self._load()
+        elif self.anchor_path and os.path.exists(self.anchor_path):
+            # Anchor without state = state deleted / rolled back away.
+            raise ValueError("relay state missing but anchor present: rollback/deletion")
 
     # persistence ------------------------------------------------------
     def _snapshot(self):
@@ -361,13 +385,19 @@ class Relay:
             "agents": self.agents, "messages": self.messages,
             "receipts": self.receipts, "seen": self.seen,
             "blocks": sorted(self.blocks), "acks": self.acks,
-            "receipt_head": self.receipt_head}))
+            "receipt_head": self.receipt_head,
+            "receipt_base": self.receipt_base,
+            "messages_total": self.messages_total,
+            "generation": self.generation}))
 
     def _restore(self, s):
         self.agents = s["agents"]; self.messages = s["messages"]
         self.receipts = s["receipts"]; self.seen = s["seen"]
         self.blocks = {tuple(x) for x in s["blocks"]}
         self.acks = s["acks"]; self.receipt_head = s["receipt_head"]
+        self.receipt_base = s.get("receipt_base", "0" * 64)
+        self.messages_total = s.get("messages_total", len(s["receipts"]))
+        self.generation = s.get("generation", 0)
 
     def _load(self):
         with open(self.state_path, encoding="utf-8") as fh:
@@ -388,7 +418,18 @@ class Relay:
                     or not isinstance(a.get("operator"), str):
                 raise ValueError("relay state corrupt: agent record")
             validate_public_key(base64.b64decode(a["public_key"], validate=True))
-        head = "0" * 64
+            # Pre-existing takeover must not survive restart/migration:
+            # reserved-without-bound-key, or bound id whose current and
+            # retired keys lack the passport key, fails closed.
+            if aid in self.bound_keys:
+                keys = {a["public_key"], *a.get("retired_keys", [])}
+                if self.bound_keys[aid] not in keys:
+                    raise ValueError(f"relay state: {aid} not bound to passport key")
+            elif aid in self.reserved_ids:
+                raise ValueError(f"relay state: reserved id {aid} registered")
+        head = self.receipt_base
+        if not re.fullmatch(r"[0-9a-f]{64}", str(head)):
+            raise ValueError("relay state corrupt: receipt base")
         by_receipt = {}
         for m in self.messages:
             if not isinstance(m, dict) or "receipt" not in m:
@@ -412,18 +453,85 @@ class Relay:
             head = receipt
         if head != self.receipt_head:
             raise ValueError("relay state corrupt: receipt head")
+        if not isinstance(self.generation, int) or isinstance(self.generation, bool) \
+                or self.generation < 0 or not isinstance(self.messages_total, int) \
+                or isinstance(self.messages_total, bool) \
+                or self.messages_total < len(self.receipts):
+            raise ValueError("relay state corrupt: generation/total")
+        self._check_anchor()
+
+    def _check_anchor(self):
+        """Rollback guard: a separate anchor records the newest saved
+        generation/head/total. Restoring a stale snapshot (older
+        generation, fewer messages, different head at same generation)
+        fails closed instead of silently allowing replay / receipt
+        suffix deletion. A snapshot newer than the anchor is a crash
+        between the two writes and is accepted (anchor refreshed).
+        First fixed deploy creates the anchor from current state
+        (trust-on-first-use migration, documented in docs/RELAY.md).
+        An operator who rolls back BOTH files to a consistent older
+        pair is out of scope: that needs an external checkpoint."""
+        if not self.anchor_path:
+            return
+        if not os.path.exists(self.anchor_path):
+            self._write_anchor()
+            return
+        with open(self.anchor_path, encoding="utf-8") as fh:
+            anchor = json.load(fh)
+        if not isinstance(anchor, dict):
+            raise ValueError("relay anchor corrupt")
+        agen, ahead, atotal = (anchor.get("generation"), anchor.get("receipt_head"),
+                               anchor.get("messages_total"))
+        if not isinstance(agen, int) or isinstance(agen, bool) or agen < 0 \
+                or not isinstance(atotal, int) or isinstance(atotal, bool) \
+                or atotal < 0 or not isinstance(ahead, str):
+            raise ValueError("relay anchor corrupt: types")
+        if self.generation == agen and self.messages_total != atotal:
+            raise ValueError("relay state rollback/tamper: total mismatch at generation")
+        if self.generation < agen or self.messages_total < atotal \
+                or (self.generation == agen and self.receipt_head != ahead):
+            raise ValueError(
+                "relay state rollback detected: snapshot is older than anchor; "
+                "refusing to start (replay/receipt-deletion guard)")
+        if self.generation > agen:
+            self._write_anchor()
+
+    @staticmethod
+    def _write_private(path, text):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # even if a loose-perms tmp pre-existed
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fd = None
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def _write_anchor(self):
+        if not self.anchor_path:
+            return
+        tmp = self.anchor_path + ".tmp"
+        self._write_private(tmp, json.dumps({
+            "generation": self.generation, "receipt_head": self.receipt_head,
+            "messages_total": self.messages_total}))
+        os.replace(tmp, self.anchor_path)
 
     def _save(self):
         if not self.state_path:
             return
         tmp = self.state_path + ".tmp"
         os.makedirs(os.path.dirname(os.path.abspath(self.state_path)), exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self._snapshot(), fh, ensure_ascii=False)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
+        self.generation += 1
+        # 0600 from creation: message bodies are plaintext, the tmp file
+        # must never exist world-readable (Hermes MEDIUM).
+        self._save_replaced = False
+        self._write_private(tmp, json.dumps(self._snapshot(), ensure_ascii=False))
         os.replace(tmp, self.state_path)
+        self._save_replaced = True
+        self._write_anchor()
         dir_fd = os.open(os.path.dirname(os.path.abspath(self.state_path)), os.O_DIRECTORY)
         try:
             os.fsync(dir_fd)
@@ -431,13 +539,20 @@ class Relay:
             os.close(dir_fd)
 
     def _mutate(self, fn):
-        """Run fn, persist; roll back in-memory state on save failure."""
+        """Run fn, persist. Pre-replace save failure rolls memory back;
+        post-replace failure marks relay broken (fail closed) instead of
+        resurrecting replay / deleting receipts on the next save."""
+        if self._broken:
+            raise RelayError("internal_error",
+                             "relay state persistence broken; restart required", 500)
         snap = self._snapshot() if self.state_path else None
         result = fn()
         try:
             self._save()
         except Exception:
-            if snap is not None:
+            if getattr(self, "_save_replaced", False):
+                self._broken = True
+            elif snap is not None:
                 self._restore(snap)
             raise RelayError("internal_error", "state persistence failed", 500)
         return result
@@ -463,7 +578,7 @@ class Relay:
         if env.get("protocol") != "VAP" \
                 or not re.fullmatch(r"1\.[0-9]+", str(env.get("version", ""))):
             raise RelayError("invalid_input", "protocol VAP version 1.x required")
-        if env.get("type") not in allowed_types:
+        if not isinstance(env.get("type"), str) or env.get("type") not in allowed_types:
             raise RelayError("invalid_input", f"type must be one of {sorted(allowed_types)}")
         allowed = BASE_FIELDS | EXTRA_FIELDS.get(env["type"], set())
         extra = set(env) - allowed
@@ -576,6 +691,8 @@ class Relay:
                                 "fingerprint": fingerprint(pub)}
                     raise RelayError("already_registered",
                                      "agent_id taken; key rotation must be signed by current key", 409)
+                if len(self.agents) >= MAX_AGENTS:
+                    raise RelayError("busy", "agent registry full", 503)
                 self._consume(env, now)
                 self.agents[agent_id] = {"operator": operator, "public_key": pub_b64,
                                          "status": "active", "registered_at": _iso(now)}
@@ -657,11 +774,14 @@ class Relay:
                 record = dict(env)
                 record["receipt"] = receipt
                 record["received_at"] = _iso(now)
-                record["seq"] = len(self.receipts)
+                record["seq"] = self.messages_total
                 record["sender_public_key"] = sender["public_key"]
                 self.messages.append(record)
                 self.receipts.append(receipt)
                 self.receipt_head = receipt
+                self.messages_total += 1
+                while len(self.receipts) > MAX_RECEIPTS:
+                    self.receipt_base = self.receipts.pop(0)
                 return {"accepted": True, "message_id": env["message_id"],
                         "receipt": receipt, "to": recipient_id}
             return self._mutate(apply)
@@ -690,9 +810,11 @@ class Relay:
                 limit = 50
 
             def apply():
-                self._consume(auth_env, now)
                 self._prune(now)
                 msgs = [m for m in self.messages if m["to"] == agent_id]
+                if after is not None and after not in [m["message_id"] for m in msgs]:
+                    raise RelayError("invalid_input", "unknown cursor")
+                self._consume(auth_env, now)
                 # Unacked first (oldest first), then acked; cursor by message_id.
                 msgs.sort(key=lambda m: m.get("seq", 0))
                 if after is not None:
@@ -716,6 +838,8 @@ class Relay:
             target = env.get("ack_of") if isinstance(env, dict) else None
 
             def validate(agent_id):
+                if not isinstance(target, str):
+                    raise RelayError("invalid_input", "ack_of must be a message_id string")
                 msg = next((m for m in self.messages
                             if m["message_id"] == target), None)
                 if not msg:
@@ -740,12 +864,16 @@ class Relay:
             blocked = env.get("blocked") if isinstance(env, dict) else None
 
             def validate(agent_id):
+                if not isinstance(blocked, str):
+                    raise RelayError("invalid_input", "blocked must be an agent_id string")
                 self._active_agent(blocked)
                 if blocked == agent_id:
                     raise RelayError("invalid_input", "cannot block self")
             agent_id = self._signed_auth(env, "relay.block", now, validate)
 
             def apply():
+                if len(self.blocks) >= MAX_BLOCKS and (agent_id, blocked) not in self.blocks:
+                    raise RelayError("busy", "block list full", 503)
                 self._consume(env, now)
                 self.blocks.add((agent_id, blocked))
                 return {"blocked": blocked, "by": agent_id}
@@ -764,7 +892,7 @@ class Relay:
             live = sum(1 for m in self.messages
                        if (_parse_ts(m["expires_at"]) or 0) > now)
             return {"relay": "vap", "agents": len(self.agents),
-                    "messages_total": len(self.receipts), "messages_live": live,
+                    "messages_total": self.messages_total, "messages_live": live,
                     "receipt_head": self.receipt_head,
                     "note": "signed envelopes only; clients must verify signatures; "
                             "relay identity does not change reputation"}

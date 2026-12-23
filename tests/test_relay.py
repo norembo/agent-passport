@@ -435,12 +435,141 @@ page2 = r.inbox(auth, limit=10, after=page1["next_after"], now=NOW)
 check("pagination stable under ack", [m["message_id"] for m in page2["messages"]] == ids[3:])
 
 
+
+# --- Hermes audit-vap-relay-001 regressions (2026-12-23 FAIL fixes)
+import json as _json, stat as _stat
+# HIGH-1 rollback: stale snapshot restore must fail closed, not replay
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    r, agents = fresh_relay(state_path=path, rate_per_minute=1000)
+    stale = open(path, encoding="utf-8").read()
+    mm = msg(agents); r.send(mm, now=NOW)
+    check("anchor written", os.path.exists(path + ".anchor"))
+    check("state 0600", _stat.S_IMODE(os.stat(path).st_mode) == 0o600)
+    check("anchor 0600", _stat.S_IMODE(os.stat(path + ".anchor").st_mode) == 0o600)
+    open(path, "w", encoding="utf-8").write(stale)  # operator rollback
+    try:
+        Relay(state_path=path, pow_zeros=2); check("rollback fails closed", False)
+    except ValueError:
+        check("rollback fails closed", True)
+    # state deleted, anchor remains -> fail closed
+    os.remove(path)
+    try:
+        Relay(state_path=path, pow_zeros=2); check("deleted state fails closed", False)
+    except ValueError:
+        check("deleted state fails closed", True)
+# crash between state and anchor write: newer snapshot accepted
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    r, agents = fresh_relay(state_path=path, rate_per_minute=1000)
+    r.send(msg(agents), now=NOW)
+    anchor = _json.load(open(path + ".anchor"))
+    anchor["generation"] -= 1; anchor["messages_total"] -= 1
+    anchor["receipt_head"] = "0" * 64
+    _json.dump(anchor, open(path + ".anchor", "w"))
+    r2 = Relay(state_path=path, pow_zeros=2)
+    check("newer snapshot accepted", r2.status(now=NOW)["messages_total"] == 1)
+# MEDIUM tmp perms: pre-existing loose tmp must end 0600, no tmp left
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    open(path + ".tmp", "w").write("x"); os.chmod(path + ".tmp", 0o644)
+    r, agents = fresh_relay(state_path=path)
+    check("tmp consumed", not os.path.exists(path + ".tmp"))
+    check("state 0600 after loose tmp", _stat.S_IMODE(os.stat(path).st_mode) == 0o600)
+# MEDIUM receipt growth bounded, total/head survive trim + restart
+import relay as _relay_mod
+_old_cap = _relay_mod.MAX_RECEIPTS; _relay_mod.MAX_RECEIPTS = 5
+try:
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "relay.json")
+        r, agents = fresh_relay(state_path=path, rate_per_minute=1000, sender_quota=1000)
+        for i in range(12):
+            r.send(msg(agents, body={"i": i}), now=NOW)
+        check("receipts bounded", len(r.receipts) == 5)
+        check("messages_total counts all", r.status(now=NOW)["messages_total"] == 12)
+        r2 = Relay(state_path=path, pow_zeros=2)
+        check("trimmed chain reloads", r2.status(now=NOW)["messages_total"] == 12
+              and r2.receipt_head == r.receipt_head)
+finally:
+    _relay_mod.MAX_RECEIPTS = _old_cap
+# LOW unhashable types -> RelayError, never TypeError
+r, agents = fresh_relay()
+bad = msg(agents); bad["type"] = ["message.send"]
+expect_err("unhashable type", lambda: r.send(bad, now=NOW), "invalid_input")
+bad_ack = make_envelope("message.ack", "agent.beta", "agent.velora",
+                        agents["agent.beta"], now=NOW, ack_of=["x"])
+expect_err("unhashable ack_of", lambda: r.ack(bad_ack, now=NOW), "invalid_input")
+bad_block = make_envelope("relay.block", "agent.beta", "agent.velora",
+                          agents["agent.beta"], now=NOW, blocked={"x": 1})
+expect_err("unhashable blocked", lambda: r.block(bad_block, now=NOW), "invalid_input")
+# HIGH-2 malformed bound key fails closed at construction
+try:
+    Relay(pow_zeros=2, bound_keys={"agent.hermes": "not-base64!!"})
+    check("malformed bound key rejected", False)
+except Exception:
+    check("malformed bound key rejected", True)
+try:
+    Relay(pow_zeros=2, reserved_ids=[["agent.hermes"]])
+    check("unhashable reserved rejected", False)
+except ValueError:
+    check("unhashable reserved rejected", True)
+
+# audit round 2: pre-existing takeover, save-failure, anchor types, symlink
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    r = Relay(state_path=path, pow_zeros=2, rate_per_minute=1000)
+    es, ep = ed25519_keypair(b"e" * 32); eb = base64.b64encode(ep).decode()
+    env = make_envelope("agent.register", "agent.hermes", "agent.velora", es, now=NOW,
+                        public_key=eb, operator="Evil")
+    r.register({"agent_id": "agent.hermes", "operator": "Evil", "public_key": eb,
+                "pow": solve_pow("agent.hermes", eb, 2), "envelope": env}, now=NOW)
+    bs, bp = ed25519_keypair(b"b" * 32); bb = base64.b64encode(bp).decode()
+    try:
+        Relay(state_path=path, pow_zeros=2, bound_keys={"agent.hermes": bb},
+              reserved_ids={"agent.hermes"})
+        check("pre-existing takeover fails load", False)
+    except ValueError:
+        check("pre-existing takeover fails load", True)
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    r, agents = fresh_relay(state_path=path, rate_per_minute=1000)
+    orig = Relay._write_anchor
+    Relay._write_anchor = lambda self: (_ for _ in ()).throw(OSError("disk"))
+    try:
+        expect_err("post-replace save failure 500",
+                   lambda: r.send(msg(agents), now=NOW), "internal_error")
+    finally:
+        Relay._write_anchor = orig
+    expect_err("broken relay fail-closed",
+               lambda: r.send(msg(agents), now=NOW), "internal_error")
+    r2 = Relay(state_path=path, pow_zeros=2)
+    check("restart recovers newer state", r2.status(now=NOW)["messages_total"] == 1)
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    r, agents = fresh_relay(state_path=path)
+    for bad_anchor in ({"generation": "1", "receipt_head": "x", "messages_total": 0},
+                       {"generation": False, "receipt_head": "x", "messages_total": 0},
+                       {"generation": 1.5, "receipt_head": "x", "messages_total": 0}):
+        _json.dump(bad_anchor, open(path + ".anchor", "w"))
+        try:
+            Relay(state_path=path, pow_zeros=2); check("bad anchor types rejected", False)
+        except ValueError:
+            check("bad anchor types rejected", True)
+with tempfile.TemporaryDirectory() as td:
+    path = os.path.join(td, "relay.json")
+    victim = os.path.join(td, "victim"); open(victim, "w").write("keep")
+    os.symlink(victim, path + ".tmp")
+    try:
+        fresh_relay(state_path=path); check("tmp symlink rejected", False)
+    except Exception:
+        check("tmp symlink rejected", open(victim).read() == "keep")
+
 print(f"\n{PASS} passed, {FAIL} failed")
 if __name__ == "__main__":
     sys.exit(1 if FAIL else 0)
 else:
-    import unittest
-    class TestRelayChecks(unittest.TestCase):
-        def test_relay_checks_all_pass(self):
+    import unittest as _ut
+    class TestRelayChecks(_ut.TestCase):
+        def test_all_checks_pass(self):
             self.assertEqual(FAIL, 0)
             self.assertGreaterEqual(PASS, 145)
