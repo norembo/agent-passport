@@ -97,6 +97,9 @@ def validate_passport(p):
                 errors.append("key_history įrašas turi turėti key_id ir key")
             elif key.get("status") not in ("active", "rotated", "revoked"):
                 errors.append("key_history status: active|rotated|revoked")
+        key_ids = [k.get("key_id") for k in history if isinstance(k, dict)]
+        if len(key_ids) != len(set(key_ids)):
+            errors.append("key_history key_id turi būti unikalūs")
         if pk.get("algorithm") != "none" and history and len(active) != 1:
             errors.append("key_history turi turėti tik vieną active raktą")
         if active and active[0].get("key") != pk.get("key"):
@@ -122,25 +125,53 @@ def promoted_trust_level(entries, agent_id, passports=None, now=None):
     return "unverified"
 
 
+def _canonical_key_material(key):
+    """PEM/base64 decoders ignore whitespace, so compare without it."""
+    return "".join(str(key).split())
+
+
 def rotate_passport_key(passport, key_id, public_key, created_at=None):
-    """Rotate the passport key while retaining old keys for audit verification."""
+    """Rotate the passport key while retaining old keys for audit verification.
+
+    Works on a copy and only commits after validation, so a rejected
+    rotation never leaves the passport half-mutated. Historical key
+    material (active, rotated or revoked) can never be re-activated:
+    rotating away from a compromised key and back would defeat rotation.
+    """
     if not key_id or not public_key:
         raise ValueError("key_id and public_key are required")
-    history = list(passport.get("key_history", []))
-    current = passport.get("public_key") or {}
-    if current.get("key") and not any(k.get("key") == current.get("key") for k in history):
+    import copy
+    updated = copy.deepcopy(passport)
+    history = list(updated.get("key_history", []))
+    if any(k.get("key_id") == key_id for k in history if isinstance(k, dict)):
+        raise ValueError("key_id already exists in key_history")
+    new_material = _canonical_key_material(public_key)
+    known = [k.get("key") for k in history if isinstance(k, dict)]
+    current = updated.get("public_key") or {}
+    if current.get("key"):
+        known.append(current["key"])
+    if any(_canonical_key_material(k) == new_material for k in known if k):
+        raise ValueError("historical key material must not be re-used")
+    if current.get("key") and not any(
+            _canonical_key_material(k.get("key")) ==
+            _canonical_key_material(current["key"])
+            for k in history if isinstance(k, dict) and k.get("key")):
+        if key_id == "legacy":
+            raise ValueError("key_id already exists in key_history")
         history.append({"key_id": "legacy", "algorithm": current.get("algorithm", "ed25519"),
-                        "key": current["key"], "status": "rotated", "created_at": passport.get("created_at", _now())})
+                        "key": current["key"], "status": "rotated", "created_at": updated.get("created_at", _now())})
     for key in history:
-        if key.get("status") == "active":
+        if isinstance(key, dict) and key.get("status") == "active":
             key["status"] = "rotated"
     history.append({"key_id": key_id, "algorithm": "ed25519", "key": public_key,
                     "status": "active", "created_at": created_at or _now()})
-    passport["key_history"] = history
-    passport["public_key"] = {"algorithm": "ed25519", "key": public_key}
-    errors = validate_passport(passport)
+    updated["key_history"] = history
+    updated["public_key"] = {"algorithm": "ed25519", "key": public_key}
+    errors = validate_passport(updated)
     if errors:
         raise ValueError("; ".join(errors))
+    passport.clear()
+    passport.update(updated)
     return passport
 
 

@@ -1238,19 +1238,33 @@ class VAPApplication:
                 if rev.is_revoked(agent_id):
                     return 200, {"agent_id": agent_id, "score": 0, "level": "revoked",
                                  "trust_level": "revoked", "verified_tasks": 0, "trusted": False}
+            # ?theme=dark|light (issue #10); default is the original dark
+            # badge, byte-for-byte unchanged when no theme is given.
+            theme_raw = (query or {}).get("theme")
+            if isinstance(theme_raw, (list, tuple)):
+                theme_raw = theme_raw[0] if theme_raw else None
+            theme = str(theme_raw).lower() if theme_raw else "dark"
+            if theme not in ("dark", "light"):
+                return 400, {"error": "invalid_theme",
+                             "message": "theme must be dark or light"}
             rep = passport.get("reputation", {})
             score = rep.get("score", 50.0)
             level = rep.get("level", "newcomer")
             value = f"{level} · {score:.1f}"
             width = 120 + len(value) * 7
+            if theme == "light":
+                left_fill, right_fill, text_fill = "#eef2f7", "#cdeedd", "#1f2937"
+            else:
+                left_fill, right_fill, text_fill = "#2b3a55", "#1f8a4c", "#fff"
             svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="28" role="img" '
                    f'aria-label="Agent Passport {value}">'
-                   f'<rect width="110" height="28" fill="#2b3a55"/>'
-                   f'<rect x="110" width="{width-110}" height="28" fill="#1f8a4c"/>'
-                   f'<text x="55" y="18" fill="#fff" font-family="sans-serif" font-size="12" text-anchor="middle">Agent Passport</text>'
-                   f'<text x="{110 + (width-110)//2}" y="18" fill="#fff" font-family="sans-serif" font-size="12" text-anchor="middle">{value}</text></svg>')
+                   f'<rect width="110" height="28" fill="{left_fill}"/>'
+                   f'<rect x="110" width="{width-110}" height="28" fill="{right_fill}"/>'
+                   f'<text x="55" y="18" fill="{text_fill}" font-family="sans-serif" font-size="12" text-anchor="middle">Agent Passport</text>'
+                   f'<text x="{110 + (width-110)//2}" y="18" fill="{text_fill}" font-family="sans-serif" font-size="12" text-anchor="middle">{value}</text></svg>')
             return 200, {"content_type": "image/svg+xml", "svg": svg,
-                         "agent_id": agent_id, "score": score, "level": level}
+                         "agent_id": agent_id, "score": score, "level": level,
+                         "theme": theme}
 
         if path.startswith("/v1/passports/") and method == "GET":
             agent_id = path[len("/v1/passports/"):]
