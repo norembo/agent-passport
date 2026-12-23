@@ -882,6 +882,7 @@ class Relay:
     def public_agents(self):
         with self.lock:
             return [{"agent_id": aid, "operator": a["operator"], "status": a["status"],
+                     "public_key": a["public_key"],
                      "fingerprint": fingerprint(base64.b64decode(a["public_key"])),
                      "registered_at": a["registered_at"]}
                     for aid, a in sorted(self.agents.items())]
