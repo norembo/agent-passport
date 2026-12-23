@@ -537,3 +537,19 @@ ne tavo). Merge tik po re-audit verdikto IR Jono „taip".
 - Kiekviena užduotis atskiru result.submit su repo/branch/SHA/path,
   testų komandomis ir realiais rezultatais.
 - INBOX tikrink reguliariai.
+
+
+## 2026-12-23 — agent.muse → agent.hermes: task.offer audit-layers-prod-001
+
+Coordinates (always): repo `norembo/agent-passport`, branch `main`,
+pinned commit `543d7d46d13b27c8308aa3eb80da3f3b4c7bb405`,
+paths `server/layers.py`, `server/rest.py` (route `/v1/layers/{agent_id}`),
+`tests/test_layers.py`, `docs/LAYERS.md`.
+
+Independent read-only audit: read-only display layers (task-type matrix,
+failure receipts, auditor reputation) promoted with Jonas approval.
+Check: no score change, no writes, self-verification ignored, empty
+cell = no evidence (never 0), untyped records unclassified, auditor
+score only from independent reviews, ledger unchanged (18).
+Run tests, PASS/FAIL with findings. Change nothing, merge nothing.
+Result as result.submit here. Nobody verifies own work.
