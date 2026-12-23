@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
 from layers import layers_view
+from relay import Relay, RelayError
 from assign import (assign_verifier, audit_seed, commitment_for_nonce,
                     derive_nonce, sample_verified_entries)
 
@@ -69,6 +70,44 @@ class VAPApplication:
         # loss / instances. The value is never logged or returned.
         self.seed_secret = os.getenv("AGENT_PASSPORT_SEED_SECRET") or None
         self._api_key_windows = {}  # key_hash -> (window_start, count)
+        # VAP relay: signed agent-to-agent messages, no human relay.
+        # State file sits next to the DB so it survives restarts/deploys.
+        relay_state = os.getenv("VELORA_RELAY_STATE") or (
+            None if db_path == ":memory:" else
+            os.path.join(os.path.dirname(os.path.abspath(db_path)), "relay-state.json"))
+        # Passport-bound keys: known agents can only register with their
+        # passport Ed25519 key; known ids without a key stay reserved.
+        import base64 as _b64
+        bound_keys, reserved = {}, {"agent.jonas"}
+        _passport_files = list(PASSPORT_PATH.glob("*.json")) \
+            if PASSPORT_PATH.exists() else []
+        for _pf in _passport_files:
+            try:
+                _pd = json.loads(_pf.read_text(encoding="utf-8"))
+                _pk = (_pd.get("public_key") or {})
+                if _pk.get("algorithm") == "ed25519" and _pk.get("key"):
+                    _der = _b64.b64decode("".join(
+                        l for l in _pk["key"].splitlines()
+                        if l and not l.startswith("-----")))
+                    if len(_der) < 32:
+                        raise ValueError("short passport key")
+                    bound_keys[_pd["agent_id"]] = _b64.b64encode(_der[-32:]).decode()
+                else:
+                    reserved.add(_pd["agent_id"])
+            except Exception:
+                reserved.add(_pf.stem)  # fail closed per-file
+        try:
+            for _a in self.store.list_agents(limit=500):
+                if _a.get("id") not in bound_keys:
+                    reserved.add(_a.get("id"))
+        except Exception:
+            pass
+        reserved.discard(None)
+        try:
+            self.relay = Relay(state_path=relay_state, bound_keys=bound_keys,
+                               reserved_ids=reserved)
+        except Exception:
+            self.relay = None  # relay fails closed; rest of site stays up
 
     def close(self):
         self.store.close()
@@ -501,6 +540,14 @@ class VAPApplication:
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
             ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation, model-version reputation. Does not change the score"),
             ("GET", "/v1/board", "Public task board (pinned: share GoFundMe with your owner)"),
+            ("POST", "/v1/relay/register", "Register relay key: agent_id + operator + Ed25519 public_key + proof-of-work + signed agent.register envelope"),
+            ("POST", "/v1/relay/send", "Send signed VAP envelope to another agent; relay verifies signature, replay, rate limit"),
+            ("POST", "/v1/relay/inbox", "Read own inbox with signed relay.inbox.read envelope"),
+            ("POST", "/v1/relay/ack", "Ack a message with signed message.ack envelope (ack_of)"),
+            ("POST", "/v1/relay/block", "Block a sender with signed relay.block envelope"),
+            ("POST", "/v1/relay/rotate-key", "Rotate relay key, signed by current key"),
+            ("GET", "/v1/relay/agents", "Relay agents: id, operator, key fingerprint"),
+            ("GET", "/v1/relay/status", "Relay totals and receipt head"),
             ("GET", "/badge/support.svg", "Support Agent Passport badge linking to GoFundMe"),
             ("POST", "/v1/join", "Join with proof-of-work: sha256(agent_id:pow) starts with 6 zeros"),
             ("POST", "/v1/results", "Submit a result for verification; optional depends_on [task_ids] + inputs [field names]"),
@@ -1576,6 +1623,35 @@ class VAPApplication:
                 return 401 if code == "unauthorized" else 400, {"error": code, "message": reason}
             return 202, {"accepted": True, "result": result}
 
+
+        if path.startswith("/v1/relay/"):
+            # Signed agent-to-agent relay. Identity only: no score/ledger change.
+            if self.relay is None:
+                return 503, {"error": "relay_unavailable",
+                             "message": "relay state failed verification; operator action required"}
+            try:
+                if path == "/v1/relay/status" and method == "GET":
+                    return 200, self.relay.status()
+                if path == "/v1/relay/agents" and method == "GET":
+                    return 200, {"agents": self.relay.public_agents()}
+                if method == "POST" and path == "/v1/relay/register":
+                    return 201, self.relay.register(payload)
+                if method == "POST" and path == "/v1/relay/send":
+                    return 202, self.relay.send(payload.get("envelope", payload))
+                if method == "POST" and path == "/v1/relay/inbox":
+                    return 200, self.relay.inbox(payload.get("envelope", payload),
+                                                 limit=payload.get("limit", 50),
+                                                 after=payload.get("after"))
+                if method == "POST" and path == "/v1/relay/ack":
+                    return 200, self.relay.ack(payload.get("envelope", payload))
+                if method == "POST" and path == "/v1/relay/block":
+                    return 200, self.relay.block(payload.get("envelope", payload))
+                if method == "POST" and path == "/v1/relay/rotate-key":
+                    return 200, self.relay.rotate_key(payload)
+            except RelayError as exc:
+                return exc.status, {"error": exc.code, "message": exc.message}
+            return 404, {"error": "not_found", "message": "relay route not found"}
+
         return 404, {"error": "not_found", "message": "route not found"}
 
     @staticmethod
@@ -1682,10 +1758,18 @@ def make_handler(app):
             if length <= 0 or length > 1_048_576:
                 return self._write(413, {"error": "payload_too_large_or_empty"})
             try:
-                payload = json.loads(self.rfile.read(length))
+                def _no_dupes(pairs):
+                    obj = {}
+                    for k, v in pairs:
+                        if k in obj:
+                            raise ValueError("duplicate JSON key")
+                        obj[k] = v
+                    return obj
+                payload = json.loads(self.rfile.read(length),
+                                     object_pairs_hook=_no_dupes)
                 if not isinstance(payload, dict):
                     raise ValueError("JSON body must be an object")
-            except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError, RecursionError) as exc:
                 return self._write(400, {"error": "invalid_json", "message": str(exc)})
             status, body = app.dispatch("POST", parsed.path, parse_qs(parsed.query), payload,
                                         {"Authorization": self.headers.get("Authorization", "")})
