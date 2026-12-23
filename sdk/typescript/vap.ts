@@ -388,3 +388,223 @@ export class Agent {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Reputation + badge (issue #11): exact port of passport/passport.py
+// reputation()/analyze_collusion() and registry/badge.py build()/svg().
+// Parity is enforced by tests/test_ts_parity.py against the Python code
+// on the same ledger fixture; any drift fails loudly there.
+
+export interface LedgerEntry {
+  type?: string; worker?: string; verifier?: string; outcome?: string;
+  complexity?: number; quality?: number | null; on_time?: boolean;
+  timestamp: string; [key: string]: unknown;
+}
+
+export interface Reputation {
+  agent_id: string; score: number; raw: number; confidence: number;
+  level: string;
+  counts: { verified: number; failed: number; verification_rejected: number };
+  collusion_flags: CollusionPair[]; collusion_adjusted_events: number;
+}
+
+export interface CollusionPair {
+  agent_a: string; agent_b: string;
+  a_verified_by_b: number; b_verified_by_a: number;
+  a_share: number; b_share: number;
+}
+
+const VERIFIER_WEIGHT: Record<string, number> = {
+  unverified: 0.25, verified: 0.6, trusted: 1.0,
+};
+const HALF_LIFE_DAYS = 180.0;
+
+/**
+ * Python round(): half-to-even on the exact binary value. Scaling first
+ * (value * 100) lands 2.675 exactly on 267.5 and rounds the wrong way,
+ * so expand to 50 decimal places (exact for doubles near a boundary at
+ * reputation magnitudes) and round the digit string instead.
+ */
+function roundHalfEven(value: number, digits: number): number {
+  if (!Number.isFinite(value) || Math.abs(value) >= 1e21) return value;
+  const sign = value < 0 ? "-" : "";
+  const expanded = Math.abs(value).toFixed(Math.min(100, digits + 50));
+  const [intPart, fracPart = ""] = expanded.split(".");
+  const keep = fracPart.slice(0, digits).padEnd(digits, "0");
+  const rest = fracPart.slice(digits);
+  const half = "5" + "0".repeat(Math.max(0, rest.length - 1));
+  const lastKept = digits > 0 ? keep[digits - 1] : intPart[intPart.length - 1];
+  let digitsStr = intPart + keep;
+  if (rest > half || (rest === half && Number(lastKept) % 2 === 1)) {
+    const chars = digitsStr.split("");
+    let i = chars.length - 1;
+    while (i >= 0 && chars[i] === "9") { chars[i] = "0"; i--; }
+    if (i < 0) chars.unshift("1"); else chars[i] = String(Number(chars[i]) + 1);
+    digitsStr = chars.join("");
+  }
+  const splitAt = digitsStr.length - digits;
+  const result = digits === 0
+    ? digitsStr
+    : `${digitsStr.slice(0, splitAt) || "0"}.${digitsStr.slice(splitAt)}`;
+  return Number(sign + result);
+}
+
+function parseTs(ts: string): number {
+  // Strict like Python strptime "%Y-%m-%dT%H:%M:%SZ": no offsets, no
+  // date-only, no rollover of impossible dates such as Feb 30.
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(ts))
+    throw new Error(`invalid timestamp: ${ts}`);
+  const ms = Date.parse(ts);
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 19) + "Z" !== ts)
+    throw new Error(`invalid timestamp: ${ts}`);
+  return ms;
+}
+
+function eventValue(entry: LedgerEntry): number {
+  const c = entry.complexity || 1;
+  if (entry.outcome === "verified") {
+    let value = c * (entry.quality ?? 1.0);
+    if (entry.on_time === false) value *= 0.6;
+    return value;
+  }
+  if (entry.outcome === "failed") return -2.0 * c;
+  return -1.5 * c; // verification_rejected
+}
+
+export function analyzeCollusion(
+    entries: LedgerEntry[], minEach = 3, shareThreshold = 0.60):
+    { flagged_pairs: CollusionPair[]; agents: string[] } {
+  const byWorker = new Map<string, number>();
+  const directed = new Map<string, number>();
+  const agents = new Set<string>();
+  const key = (w: string, v: string) => `${w}\0${v}`;
+  for (const e of entries) {
+    if (e.type !== "task_outcome" || e.outcome !== "verified") continue;
+    const worker = e.worker, verifier = e.verifier;
+    if (!worker || !verifier || worker === verifier) continue;
+    byWorker.set(worker, (byWorker.get(worker) ?? 0) + 1);
+    directed.set(key(worker, verifier),
+                 (directed.get(key(worker, verifier)) ?? 0) + 1);
+    agents.add(worker); agents.add(verifier);
+  }
+  const flagged: CollusionPair[] = [];
+  const ordered = [...agents].sort();
+  for (let i = 0; i < ordered.length; i++) {
+    for (let j = i + 1; j < ordered.length; j++) {
+      const a = ordered[i], b = ordered[j];
+      const aByB = directed.get(key(a, b)) ?? 0;
+      const bByA = directed.get(key(b, a)) ?? 0;
+      if (aByB < minEach || bByA < minEach) continue;
+      const aShare = aByB / (byWorker.get(a) ?? 1);
+      const bShare = bByA / (byWorker.get(b) ?? 1);
+      if (aShare >= shareThreshold && bShare >= shareThreshold) {
+        flagged.push({ agent_a: a, agent_b: b, a_verified_by_b: aByB,
+                       b_verified_by_a: bByA,
+                       a_share: roundHalfEven(aShare, 4),
+                       b_share: roundHalfEven(bShare, 4) });
+      }
+    }
+  }
+  return { flagged_pairs: flagged,
+           agents: [...new Set(flagged.flatMap(p => [p.agent_a, p.agent_b]))].sort() };
+}
+
+/**
+ * Reputation from verified-work ledger entries only; mirrors
+ * passport.py reputation() exactly (same weights, decay, rounding).
+ * `now` is an ISO timestamp; defaults to the current time.
+ */
+export function reputation(
+    entries: LedgerEntry[], agentId: string,
+    passports: Record<string, { trust_level?: string }> = {},
+    now?: string): Reputation {
+  const nowMs = now ? parseTs(now) : Date.now();
+  let raw = 0.0, weightedEvents = 0.0;
+  const counts = { verified: 0, failed: 0, verification_rejected: 0 };
+  const collusion = analyzeCollusion(entries);
+  let collusionAdjusted = 0;
+  for (const e of entries) {
+    if (e.type !== "task_outcome" || e.worker !== agentId) continue;
+    if (!Object.hasOwn(counts, e.outcome ?? ""))
+      throw new Error(`unknown outcome: ${e.outcome}`);
+    counts[e.outcome as keyof typeof counts] += 1;
+    const verifierPassport =
+      (e.verifier && Object.hasOwn(passports, e.verifier)
+        ? passports[e.verifier] : undefined) || {};
+    const trustLevel = verifierPassport.trust_level ?? "";
+    let weight = Object.hasOwn(VERIFIER_WEIGHT, trustLevel)
+      ? VERIFIER_WEIGHT[trustLevel] : 0.25;
+    if (e.outcome === "verified") {
+      const verifier = e.verifier;
+      const entryMs = parseTs(e.timestamp);
+      const reciprocal = entries.filter(other =>
+        other.type === "task_outcome" && other.outcome === "verified" &&
+        other.worker === verifier && other.verifier === agentId &&
+        Math.abs(parseTs(other.timestamp) - entryMs) <= 7 * 86400 * 1000
+      ).length;
+      if (reciprocal) {
+        weight *= 1.0 / (1 + reciprocal);
+        collusionAdjusted += 1;
+      }
+      const pair = [agentId, verifier ?? ""].sort();
+      if (collusion.flagged_pairs.some(
+            p => p.agent_a === pair[0] && p.agent_b === pair[1]))
+        weight *= 0.1;
+    }
+    const ageDays = Math.max(0.0, (nowMs - parseTs(e.timestamp)) / 86400000);
+    const decay = 0.5 ** (ageDays / HALF_LIFE_DAYS);
+    raw += eventValue(e) * weight * decay;
+    weightedEvents += weight * decay;
+  }
+  const score = 50 + 50 * Math.tanh(raw / 10);
+  const confidence = 1 - Math.exp(-weightedEvents / 5);
+  let level: string;
+  if (counts.verified < 3) level = "newcomer";
+  else if (score >= 80 && confidence >= 0.7) level = "trusted";
+  else if (score >= 65) level = "established";
+  else if (score < 35) level = "at_risk";
+  else level = "building";
+  return { agent_id: agentId, score: roundHalfEven(score, 2),
+           raw: roundHalfEven(raw, 4),
+           confidence: roundHalfEven(confidence, 4), level, counts,
+           collusion_flags: collusion.flagged_pairs.filter(
+             p => agentId === p.agent_a || agentId === p.agent_b),
+           collusion_adjusted_events: collusionAdjusted };
+}
+
+export interface ReputationBadge {
+  schema: string; agent_id: string; level: string; score: number;
+  confidence: number; verified_tasks: number; source: string;
+}
+
+/** Mirrors registry/badge.py build() for an in-memory ledger. */
+export function badge(
+    entries: LedgerEntry[], agentId: string,
+    passports: Record<string, { trust_level?: string }> = {},
+    now?: string): ReputationBadge {
+  const rep = reputation(entries, agentId, passports, now);
+  const verified = entries.filter(e =>
+    e.type === "task_outcome" && e.worker === agentId &&
+    e.outcome === "verified").length;
+  return { schema: "velora.reputation-badge/1", agent_id: agentId,
+           level: rep.level, score: rep.score, confidence: rep.confidence,
+           verified_tasks: verified, source: "registry/ledger.jsonl" };
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+             .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+             .replace(/'/g, "&#x27;");
+}
+
+/** Mirrors registry/badge.py svg() byte-for-byte. */
+export function badgeSvg(b: ReputationBadge): string {
+  const label = escapeHtml(`VELORA ${b.level}`);
+  const value = escapeHtml(
+    `${b.verified_tasks} verified · ${roundHalfEven(b.score, 0).toFixed(0)}/100`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="260" height="28" role="img" ` +
+    `aria-label="${label}: ${value}"><rect width="260" height="28" rx="4" fill="#24292f"/>` +
+    `<rect x="112" width="148" height="28" rx="4" fill="#0969da"/>` +
+    `<text x="10" y="18" fill="#fff" font-family="sans-serif" font-size="12">${label}</text>` +
+    `<text x="122" y="18" fill="#fff" font-family="sans-serif" font-size="12">${value}</text></svg>`;
+}
