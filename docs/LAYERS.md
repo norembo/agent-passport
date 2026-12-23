@@ -30,6 +30,26 @@ changes the reputation score (`affects_reputation_score: false`).
   (generation-churn guard), so later versions in such a chain stay
   `unscored` in display mode.
 
+- **Portability proof** — export readiness for a signed portable
+  reputation package that anyone could verify offline. Display only:
+  `signed_package_available` is `false` and no package is issued here,
+  because the prototype signer is pure Python (not constant-time) and
+  must never hold a production key; issuing needs a production signer
+  and a published registry public key first. A checked record counts
+  as exportable only when it already carries a `result_score` and `evidence_hash` each
+  confirmed by the verifier (`*_confirmed_by` == verifier), a
+  64-hex `evidence_hash`, a strict UTC date not in the future and
+  plain ASCII ids (failures also need an ASCII reason code and
+  score ≤ 40). Missing fields are counted in `missing_fields`, never
+  invented — historical records without them stay not exportable, so
+  completeness is `partial` and no export score is shown. When an
+  export score is shown it is recomputed from exportable records only
+  (prior 50, weight 3; a failure never raises it above the
+  verified+prior base) and labelled `full` / `partial` /
+  `insufficient-data`; more than 500 records in a list can never be
+  `full`. Offline verification cannot see revocations after issue,
+  so packages would expire within 90 days.
+
 Nobody verifies their own work: self-verdicts and self-reviews are
 ignored. Scoring use of these layers needs verified data first and
 a separate explicit approval.

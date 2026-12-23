@@ -118,5 +118,117 @@ class Layers(unittest.TestCase):
         v = layers_view([e(task=["x"]), e(task={"a": 1})], "agent.a")
         self.assertEqual(v["failure_receipts"]["verified_passes"], 2)
 
+    def pp(self, rows):
+        return layers_view(rows, "agent.a")["portability_proof"]
+    def pe(self, task="t1", score=90, **kw):
+        d = e(task=task, result_score=score,
+              result_score_confirmed_by="agent.b",
+              evidence_hash="a" * 64, evidence_hash_confirmed_by="agent.b",
+              date="2026-12-20T10:00:00Z")
+        d.update(kw); return d
+    def test_portability_empty_insufficient_data(self):
+        v = self.pp([])
+        self.assertEqual((v["state"], v["score_label"], v["export_score"]),
+                         ("no_evidence", "insufficient-data", None))
+        self.assertFalse(v["signed_package_available"])
+    def test_portability_historical_not_exportable(self):
+        v = self.pp([e(task="t1"), e(task="t2")])
+        self.assertEqual((v["state"], v["completeness"], v["export_score"]),
+                         ("not_ready", "partial", None))
+        self.assertEqual(v["missing_fields"]["result_score"], 2)
+        self.assertEqual(v["missing_fields"]["evidence_hash"], 2)
+        self.assertEqual(v["not_exportable_records"], 2)
+    def test_portability_full_ready_unsigned(self):
+        rows = [self.pe(f"t{i}", evidence_hash=f"{i:064x}") for i in range(3)]
+        v = self.pp(rows)
+        self.assertEqual((v["state"], v["completeness"], v["score_label"]),
+                         ("ready_unsigned", "full", "full"))
+        # (150 + 270) / 6 = 70
+        self.assertEqual(v["export_score"], 70.0)
+        self.assertFalse(v["signed_package_available"])
+    def test_portability_partial_labelled(self):
+        v = self.pp([self.pe("t1"), e(task="t2")])
+        self.assertEqual((v["state"], v["score_label"]), ("partial", "partial"))
+        self.assertEqual(v["exportable_verified_records"], 1)
+    def test_portability_failure_cannot_raise_score(self):
+        rows = [self.pe("t1", score=0),
+                self.pe("t2", score=40, outcome="failed",
+                        failure_reason="late", evidence_hash="b" * 64)]
+        v = self.pp(rows)
+        # base (150+0)/4=37.5; failure capped to base -> (150+0+37.5)/5=37.5
+        self.assertEqual(v["export_score"], 37.5)
+        self.assertEqual(v["exportable_failure_records"], 1)
+    def test_portability_failure_over_40_not_exportable(self):
+        v = self.pp([self.pe("t1", score=90, outcome="failed",
+                             failure_reason="late")])
+        self.assertEqual(v["exportable_failure_records"], 0)
+        self.assertEqual(v["missing_fields"]["result_score"], 1)
+    def test_portability_duplicate_evidence_rejected(self):
+        v = self.pp([self.pe("t1"), self.pe("t2")])
+        self.assertEqual(v["exportable_verified_records"], 1)
+        self.assertEqual(v["duplicate_evidence_hash_records"], 1)
+    def test_portability_case_variant_task_not_both_exportable(self):
+        v = self.pp([self.pe("Task1"), self.pe("task1", evidence_hash="b" * 64)])
+        self.assertEqual(v["exportable_verified_records"], 1)
+    def test_portability_self_verify_and_not_checked_ignored(self):
+        v = self.pp([self.pe("t1", verifier="agent.a"),
+                     self.pe("t2", outcome="not_checked",
+                             evidence_hash="b" * 64)])
+        self.assertEqual(v["total_verified_records"], 0)
+        self.assertEqual(v["not_checked_records"], 1)
+        self.assertEqual(v["score_label"], "insufficient-data")
+    def test_portability_bad_date_and_lookalike_verifier(self):
+        v = self.pp([self.pe("t1", date="2026-02-30T10:00:00Z"),
+                     self.pe("t2", verifier="agent.b\u200b",
+                             evidence_hash="b" * 64)])
+        self.assertEqual(v["exportable_verified_records"], 0)
+        self.assertEqual(v["missing_fields"]["date"], 1)
+        self.assertEqual(v["missing_fields"]["verifier"], 1)
+    def test_portability_unhashable_task_no_crash(self):
+        v = self.pp([e(task=["x"]), e(task={"a": 1})])
+        self.assertEqual(v["total_verified_records"], 2)
+        self.assertEqual(v["missing_fields"]["task_id"], 2)
+
+    def test_portability_unconfirmed_score_not_exportable(self):
+        for confirmer in (None, "agent.a", "agent.z"):
+            row = self.pe("t1")
+            if confirmer is None:
+                del row["result_score_confirmed_by"]
+            else:
+                row["result_score_confirmed_by"] = confirmer
+            v = self.pp([row])
+            self.assertEqual(v["exportable_verified_records"], 0)
+            self.assertIsNone(v["export_score"])
+    def test_portability_unconfirmed_evidence_not_exportable(self):
+        row = self.pe("t1"); del row["evidence_hash_confirmed_by"]
+        self.assertEqual(self.pp([row])["exportable_verified_records"], 0)
+    def test_portability_future_date_not_exportable(self):
+        v = self.pp([self.pe("t1", date="2999-01-01T00:00:00Z")])
+        self.assertEqual(v["exportable_verified_records"], 0)
+        self.assertEqual(v["missing_fields"]["date"], 1)
+    def test_portability_duplicate_task_forces_partial(self):
+        rows = [self.pe("t1"),
+                self.pe("t1", score=10, outcome="failed",
+                        failure_reason="late", evidence_hash="b" * 64)]
+        v = self.pp(rows)
+        self.assertEqual(v["duplicate_records"], 1)
+        self.assertEqual(v["completeness"], "partial")
+        self.assertNotEqual(v["state"], "ready_unsigned")
+    def test_portability_missing_task_ids_do_not_dedup(self):
+        rows = [e(task=None, outcome="failed", failure_reason="late"),
+                e(task=None, outcome="failed", failure_reason="late")]
+        v = self.pp(rows)
+        self.assertEqual(v["total_failure_records"], 2)
+        self.assertEqual(v["duplicate_records"], 0)
+    def test_portability_huge_int_score_no_crash(self):
+        v = self.pp([self.pe("t1", score=10 ** 400)])
+        self.assertEqual(v["exportable_verified_records"], 0)
+        self.assertIsNone(v["export_score"])
+    def test_failure_reason_free_text_not_echoed(self):
+        rows = [e(task="t1", outcome="failed",
+                  failure_reason="private text here " + "x" * 10000)]
+        reasons = layers_view(rows, "agent.a")["failure_receipts"]["fails_by_reason"]
+        self.assertEqual(reasons, {"other": 1})
+
 if __name__ == "__main__":
     unittest.main()
