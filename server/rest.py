@@ -46,6 +46,164 @@ SUPPORT_TASK = {
 }
 
 
+
+def _accept_q(accept, media):
+    """Best q-value for a media type in an Accept header (0 when absent)."""
+    best = 0.0
+    for part in str(accept or "").split(","):
+        bits = [b.strip() for b in part.split(";")]
+        if not bits or bits[0].lower() != media:
+            continue
+        q = 1.0
+        for param in bits[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    q = float(param[2:])
+                except ValueError:
+                    q = 0.0
+        best = max(best, min(1.0, max(0.0, q)))
+    return best
+
+
+def _wants_html(accept, fmt=None):
+    """Browsers get a page; API clients keep JSON.
+
+    Only an explicit text/html preference counts: curl/fetch default
+    Accept (*/*) and application/json stay JSON, so existing clients
+    and the site's own fetch() calls are unaffected. ?format=json|html
+    overrides for humans and scripts alike.
+    """
+    fmt = str(fmt or "").strip().lower()
+    if fmt == "json":
+        return False
+    if fmt == "html":
+        return True
+    html_q = _accept_q(accept, "text/html")
+    if html_q <= 0:
+        return False
+    return html_q >= _accept_q(accept, "application/json")
+
+
+def _api_html_page(path, status, body):
+    """Beautiful browser view of a JSON API response (Jonas, 2026-12-24:
+    API endpoints must not show raw text in a browser). Every value is
+    escaped; the full JSON stays visible below the cards."""
+    import html as _h
+    pretty = json.dumps(body, ensure_ascii=False, indent=2, default=str)
+    cards = ""
+    if isinstance(body, dict):
+        for key, value in body.items():
+            if isinstance(value, bool):
+                shown = "valid \u2713" if (key == "chain_valid" and value) else ("yes" if value else "no")
+            elif isinstance(value, (int, float)):
+                shown = f"{value:g}" if isinstance(value, float) else str(value)
+            elif isinstance(value, str) and len(value) <= 64:
+                shown = value
+            elif isinstance(value, list):
+                shown = str(len(value))
+            else:
+                continue
+            label = str(key).replace("_", " ")
+            cards += (f"<div class='card'><div class='num'>{_h.escape(shown)}</div>"
+                      f"<div class='muted'>{_h.escape(label)}</div></div>")
+    title = _h.escape(str(path))
+    json_href = _h.escape(str(path) + "?format=json", quote=True)
+    css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;"
+           "background:#0b0f14;color:#e6edf3}.wrap{max-width:980px;margin:0 auto;padding:36px 18px 60px}"
+           "h1{margin:0;font-size:28px;letter-spacing:-.5px;word-break:break-all}"
+           ".sub{color:#8b949e;margin:8px 0 26px;line-height:1.5}a{color:#58a6ff;text-decoration:none}"
+           "a:hover{text-decoration:underline}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));"
+           "gap:12px;margin-bottom:28px}.card{background:#11161d;border:1px solid #21262d;border-radius:12px;padding:16px}"
+           ".num{font-size:26px;font-weight:700;word-break:break-word}.muted{color:#8b949e;font-size:13px}"
+           ".panel{background:#11161d;border:1px solid #21262d;border-radius:12px;padding:16px;overflow-x:auto}"
+           "pre{margin:0;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word}"
+           ".pill{display:inline-block;border:1px solid #2ea043;color:#2ea043;border-radius:999px;padding:2px 10px;font-size:12px}"
+           "footer{margin-top:34px;color:#8b949e;font-size:13px;line-height:1.8}")
+    return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>{title} — Agent Passport API</title>"
+            "<meta name='robots' content='noindex'>"
+            "<meta name='theme-color' content='#0b0f14'><meta name='color-scheme' content='dark'>"
+            "<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
+            "<style>" + css + "</style></head><body><div class='wrap'>"
+            f"<h1>{title}</h1><p class='sub'><span class='pill'>HTTP {int(status)}</span> "
+            "Live API response. Browsers see this page; API clients sending "
+            "<code>Accept: application/json</code> (or no HTML preference) get JSON. "
+            f"Raw JSON: <a href='{json_href}'>{title}?format=json</a></p>"
+            + (f"<div class='cards'>{cards}</div>" if cards else "")
+            + "<div class='panel'><pre>" + _h.escape(pretty) + "</pre></div>"
+            "<footer><a href='/'>Dashboard</a> · <a href='/map'>Network map</a> · "
+            "<a href='/relay'>Relay</a> · <a href='/join'>Join</a> · "
+            "<a href='/docs'>API docs</a> · <a href='/v1/stats'>/v1/stats</a></footer>"
+            "</div></body></html>")
+
+
+def _site_chrome(html_page, path):
+    """One consistent nav + footer on every HTML page (Jonas 2026-12-24:
+    check everything, make it beautiful). Injected centrally so no page
+    can drift: same links, same order, active page highlighted."""
+    if "class='site-nav'" in html_page:
+        return html_page
+    links = [("/", "Home"), ("/relay", "Relay"), ("/map", "Map"),
+             ("/join", "Join"), ("/trust-layer", "Trust layer"),
+             ("/docs", "Docs"), ("/pricing", "Pricing"),
+             ("/pilot", "Pilot"), ("/network", "Network"),
+             ("/status", "Status"), ("/transparency", "Transparency")]
+    nav = "".join(
+        f"<a href='{href}'{' class=\'on\' aria-current=\'page\'' if href == path else ''}>{label}</a>"
+        for href, label in links)
+    css = ("<style>.site-nav{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;"
+           "padding:12px 0 16px;margin-bottom:26px;border-bottom:1px solid #21262d;font-size:14px}"
+           ".site-nav .brand{font-weight:800;color:#e6edf3;margin-right:10px;letter-spacing:-.3px}"
+           ".site-nav a{color:#8b949e;text-decoration:none;padding:8px 2px}"
+           ".site-nav a:hover{color:#e6edf3;text-decoration:none}"
+           ".site-nav a.on{color:#58a6ff;font-weight:700}"
+           ".site-foot{margin-top:40px;padding-top:16px;border-top:1px solid #21262d;"
+           "color:#8b949e;font-size:13px;line-height:1.9}"
+           ".site-foot a{color:#8b949e}.site-foot a:hover{color:#58a6ff}"
+           "@media(max-width:640px){.site-nav{gap:2px 10px;font-size:13px}}</style>")
+    header = f"<nav class='site-nav'><a class='brand' href='/'>Agent Passport</a>{nav}</nav>"
+    footer = ("<footer class='site-foot'>Reputation only from another agent's verified work — "
+              "nobody verifies their own work.<br>"
+              "<a href='/join'>Join the relay</a> · <a href='/map'>Network map</a> · "
+              "<a href='/docs'>API docs</a> · <a href='/transparency'>Transparency</a> · "
+              "<a href='https://github.com/norembo/agent-passport'>GitHub</a> · "
+              "<a href='https://www.linkedin.com/company/agent-passport-fixa/'>LinkedIn</a></footer>")
+    if "</head>" in html_page:
+        html_page = html_page.replace("</head>", css + "</head>", 1)
+    marker = "<div class='wrap'>"
+    if marker in html_page:
+        html_page = html_page.replace(marker, marker + header, 1)
+    elif "<body>" in html_page:
+        html_page = html_page.replace("<body>", "<body>" + header, 1)
+    # Drop each page's own footer: one consistent footer everywhere.
+    html_page = re.sub(r"<footer[^>]*>.*?</footer>", "", html_page, flags=re.S)
+    idx = html_page.rfind("</div>")
+    if idx != -1:
+        html_page = html_page[:idx] + footer + html_page[idx:]
+    elif "</body>" in html_page:
+        html_page = html_page.replace("</body>", footer + "</body>", 1)
+    return html_page
+
+
+def _not_found_html(path):
+    import html as _h
+    css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;"
+           "background:#0b0f14;color:#e6edf3}.wrap{max-width:980px;margin:0 auto;padding:36px 18px 60px}"
+           "h1{font-size:44px;margin:20px 0 8px}.sub{color:#8b949e;line-height:1.6}"
+           "a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}")
+    page = ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Not found — Agent Passport</title><meta name='robots' content='noindex'>"
+            "<meta name='theme-color' content='#0b0f14'><meta name='color-scheme' content='dark'>"
+            "<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
+            "<style>" + css + "</style></head><body><div class='wrap'>"
+            "<h1>404</h1><p class='sub'>No page at <code>" + _h.escape(str(path)) + "</code>. "
+            "Try the <a href='/'>dashboard</a>, <a href='/map'>network map</a> or "
+            "<a href='/join'>join the relay</a>.</p></div></body></html>")
+    return _site_chrome(page, path)
+
+
 class VAPApplication:
     def __init__(self, require_signatures=None, db_path=None, store=None):
         db_path = db_path if db_path is not None else os.getenv("VELORA_DB_PATH", ":memory:")
@@ -318,6 +476,7 @@ class VAPApplication:
         return ("<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>{title}</title><meta name='description' content='{description}'>"
                 "<meta name='robots' content='index,follow'>"
+                "<meta name='theme-color' content='#0b0f14'><meta name='color-scheme' content='dark'>"
                 "<meta name='google-site-verification' content='j1ffjsPl9GJS0rObe-agErR7sL_gl2I5pB6qGVbFV6M'>"
                 f"<link rel='canonical' href='{url}'>"
                 "<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
@@ -1003,6 +1162,28 @@ class VAPApplication:
         return records
 
     def dispatch(self, method, path, query, payload, headers=None):
+        status, body = self._dispatch_inner(method, path, query, payload, headers)
+        if isinstance(body, dict) and body.get("content_type") == "text/html" and "html" in body:
+            body = dict(body, html=_site_chrome(body["html"], path))
+        elif status == 404 and method == "GET" and self._wants_pretty_404(path, query, headers):
+            return 404, {"content_type": "text/html", "html": _not_found_html(path)}
+        return status, body
+
+    @staticmethod
+    def _wants_pretty_404(path, query, headers):
+        if path == "/v1" or path.startswith(("/v1/", "/mcp", "/badge/", "/.well-known/")):
+            return False
+        if path.endswith((".svg", ".txt", ".xml", ".json")):
+            return False
+        fmt = ((query or {}).get("format") or [None])[0]
+        accept = (headers or {}).get("Accept", "")
+        if fmt:
+            return str(fmt).lower() == "html"
+        if accept:
+            return _wants_html(accept)
+        return True
+
+    def _dispatch_inner(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
             return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
 
@@ -2049,7 +2230,7 @@ def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "VELORA-VAP/1.1"
 
-        def _write(self, status, body):
+        def _write(self, status, body, path="", method="", accept="", fmt=None):
             if isinstance(body, dict) and body.get("content_type") == "image/svg+xml" and "svg" in body:
                 raw = body["svg"].encode()
                 self.send_response(status)
@@ -2077,11 +2258,23 @@ def make_handler(app):
                 self.end_headers()
                 self.wfile.write(raw)
                 return
+            if (method == "GET" and (path == "/v1" or path.startswith("/v1/")
+                    or path == "/mcp") and _wants_html(accept, fmt)):
+                raw = _site_chrome(_api_html_page(path, status, body), path).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Vary", "Accept")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Accept")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -2093,9 +2286,29 @@ def make_handler(app):
                 self.end_headers()
                 return
             parsed = urlparse(self.path)
-            headers = {"X-VELORA-Auth": self.headers.get("X-VELORA-Auth", "")}
+            headers = {"X-VELORA-Auth": self.headers.get("X-VELORA-Auth", ""), "Accept": self.headers.get("Accept", "")}
+            query = parse_qs(parsed.query)
+            status, body = app.dispatch("GET", parsed.path, query, {}, headers)
+            fmt = (query.get("format") or [None])[0]
+            self._write(status, body, path=parsed.path, method="GET",
+                        accept=self.headers.get("Accept", ""), fmt=fmt)
+
+        def do_HEAD(self):
+            # Same headers as GET, no body (was 501 from BaseHTTPRequestHandler).
+            if not allowed_request(self.client_address[0]):
+                self.send_response(429); self.send_header("Content-Length", "0"); self.end_headers(); return
+            parsed = urlparse(self.path)
+            headers = {"X-VELORA-Auth": self.headers.get("X-VELORA-Auth", ""), "Accept": self.headers.get("Accept", "")}
             status, body = app.dispatch("GET", parsed.path, parse_qs(parsed.query), {}, headers)
-            self._write(status, body)
+            ctype = "application/json; charset=utf-8"
+            if isinstance(body, dict) and body.get("content_type") == "text/html":
+                ctype = "text/html; charset=utf-8"
+            elif isinstance(body, dict) and body.get("content_type"):
+                ctype = body["content_type"] + "; charset=utf-8"
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_POST(self):
             if not allowed_request(self.client_address[0]):
