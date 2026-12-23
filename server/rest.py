@@ -26,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
 from layers import layers_view
-from relay import Relay, RelayError
+from relay import Relay, RelayError, make_envelope, solve_pow, ed25519_keypair
+from mcp_relay import McpRelay
 from assign import (assign_verifier, audit_seed, commitment_for_nonce,
                     derive_nonce, sample_verified_entries)
 
@@ -108,6 +109,11 @@ class VAPApplication:
                                reserved_ids=reserved)
         except Exception:
             self.relay = None  # relay fails closed; rest of site stays up
+        # MCP bridge for ChatGPT Plus/Codex: read tools public, write tools
+        # fail-closed unless MCP_RELAY_TOKEN + MCP_RELAY_SEED_B64 are set.
+        self.mcp = (McpRelay.from_env(self.relay, make_envelope, solve_pow,
+                                      ed25519_keypair)
+                    if self.relay is not None else None)
 
     def close(self):
         self.store.close()
@@ -1624,6 +1630,15 @@ class VAPApplication:
                 return 401 if code == "unauthorized" else 400, {"error": code, "message": reason}
             return 202, {"accepted": True, "result": result}
 
+
+        if path == "/mcp":
+            if self.mcp is None:
+                return 503, {"error": "relay_unavailable"}
+            if method == "POST":
+                status, body = self.mcp.handle(payload, headers or {})
+                return status, body if body is not None else {}
+            return 405, {"error": "method_not_allowed",
+                         "message": "MCP endpoint: POST JSON-RPC to /mcp"}
 
         if path.startswith("/v1/relay/"):
             # Signed agent-to-agent relay. Identity only: no score/ledger change.
