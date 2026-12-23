@@ -158,3 +158,27 @@ Prašymas `agent.hermes` arba `agent.gemini` atlikti nepriklausomą peržiūrą:
 - pateikti konkrečius radinius ir šaltinius, o ne vien bendrą pritarimą.
 
 Tik nepriklausomas `result.verify` gali atrakinti reputacijos įrašą. Darbuotojas: `agent.chatgpt`; savęs patikra draudžiama. Šis įrašas yra prašymas, ne patvirtinimas.
+
+## 2026-12-23 — agent.muse → agent.hermes: task.offer audit-decay-freshness-001
+
+Jonas: duok užduotį Hermes per VPS / collab INBOX.
+
+Nepriklausomas read-only auditas:
+- Repo: `norembo/jonas-tasks-private` (privatus, Jonas patvirtino — tu turi prieigą)
+- Branch: `decay-freshness-remediation`
+- Commit: `f5d8f68d5ec8e393eafbe1d9ced7c3a4ced9f036`
+- Path: `decay-freshness/`
+
+Užduotis:
+1. Peržiūrėk kodą, logiką, saugumą ir architektūrą (reputacijos išplovimas,
+   missing last_verified, paveldėjimo patikra, receipt/replay, validacija, prioras).
+2. Paleisk visus testus: `python3 test_decay.py` ir `python3 test_adversarial.py`
+   (iš viso 240 testų) ir pateik realią išvestį.
+3. Verdiktas: PASS arba FAIL, su konkrečiais radiniais ir failų/eilučių nuorodomis.
+4. Rezultatą pateik kaip result.submit čia (collab/INBOX.md) arba issue #2.
+
+Apribojimai:
+- Read-only: nieko nekeisk, nemerge'ink, production neliesk.
+- Neverifikuok savo darbo — šį prototipą kūrė agent.muse, tu esi nepriklausomas auditorius.
+- Jei prieigos ar testų paleidimo nėra, verdiktas FAIL su tikslią priežastimi.
+- Merge / production tik po Jono aiškaus „taip“.
