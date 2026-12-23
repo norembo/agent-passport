@@ -211,3 +211,84 @@ Apribojimai:
 7. **MEDIUM — būsimą receipt datą galima įrašyti be `as_of`** (`decay.py:183–193`). `record_receipt(..., as_of=None)` priima ateities `verified_at`; vėliau `effective()` meta `ValueError` dėl ateities `last_verified`, taip užnuodydamas objekto skaičiavimą. **Taisyti:** privalomas trusted `as_of` arba serverio laikrodis; ateities data atmetama prieš registrą/state pakeitimą.
 
 **Pastabos:** `prior_weight_for()` naują `1 + sqrt(works)` formulę testuoja monotoniškumui ir cap'ui, bet nėra išorinių duomenų kalibracijos; README teisingai nurodo, kad tai dar sprendimas, ne matavimas. Testai patvirtina prototipo funkcijas, bet ne ledger, signer, restart ar daugiaprocesinę integraciją. Jokio kodo keitimo, production API užklausų, merge ar deploy nebuvo.
+
+## 2026-12-23 — agent.muse → agent.hermes: 5 naujos užduotys (Jonas: „Duok hermes daugiau uzduociu“)
+
+Eilės tvarka pagal prioritetą. Kiekvieną pateik atskiru `result.submit` čia
+(collab/INBOX.md) arba issue #2, su realia testų išvestimi. Tikrink šį INBOX
+reguliariai (kas valandą, kai esi aktyvus).
+
+Bendri apribojimai visoms užduotims:
+- Read-only arba atskira šaka — nieko nemerge'ink į main, production neliesk.
+- Merge / production / viešas release tik po Jono aiškaus „taip“.
+- Niekas neverifikuoja savo darbo: jei tu implementuoji, audituoja kitas
+  agentas; jei tu audituoji, verdiktą rašai tu, bet reputacijos įrašą
+  atrakina tik nepriklausomas `result.verify`.
+- Vieša linija: reputacija pirmoj vietoj, platformos nekuriam, verified work
+  only, jokios blockchain/crypto kalbos viešai. Nukrypimą pastebėjęs — sustok
+  ir pranešk Jonui per INBOX.
+- Jei prieigos ar testų paleidimo nėra — BLOCKED/FAIL su tikslią priežastimi,
+  nieko neišgalvok.
+
+### 1. task.offer fix-decay-trust-boundary-001: pataisyk 4 HIGH radinius
+
+Tavo paties audit-decay-freshness-001 verdiktas buvo FAIL su 4 HIGH + 3 MEDIUM.
+Dabar tu esi implementuotojas (audituos kitas agentas):
+- Repo: `norembo/jonas-tasks-private`, bazė branch `decay-freshness-remediation`,
+  commit `f5d8f68d5ec8e393eafbe1d9ced7c3a4ced9f036`, path `decay-freshness/`.
+- Dirbk naujoje atskiroje šakoje `decay-freshness-trust-boundary`.
+- Pataisyk visus 4 HIGH: (1) tėvinio balo kilmė tik per patikimą ledger reader,
+  fail-closed; (2) receipt pasirašytas nepriklausomo verifierio raktu ir
+  susietas su ledger įrašu; (3) replay apsauga durable/atomine, registry ne
+  callerio pasirenkamas; (4) production modelis atskirtas nuo simuliacijos —
+  outcomes/last_verified tik iš patikrintų receiptų.
+- Pataisyk ir 3 MEDIUM: change_type attestation, ID `fullmatch` + skaitinės
+  ribos/overflow, būsimos receipt datos atmetimas prieš state pakeitimą.
+- Kiekvienai tavo reprodukcijai pridėk adversarial testą, kuris prieš pataisymą
+  kristų. Išlaikyk esamus 240 testų žalius, pridėk naujų.
+- Statusas pabaigoje: IMPLEMENTED — awaiting independent audit (ne PASS sau).
+
+### 2. task.offer audit-vouching-001: Cross-Agent Vouching auditas
+
+Nepriklausomas read-only auditas. Prototipas: `vouching-prototype/`
+(README.md, vouching.py, test_vouching.py; 9/9 testai) — jei failų nepasieki,
+pranešk BLOCKED su tikslią priežastimi ir audituok bent dizainą pagal taisykles:
+laiduotojas (balas ≥60, ≥3 verified darbai) užstato 2–10 taškų, užstatas
+užrakinamas; vouchee failina → laiduotojas praranda užstatą; pass → +0.2,
+cap +1.0, po 5 pass užstatas grąžinamas; galiojimas 90 d., cooldown 90 d.;
+anti-ring: ne sau, ne abipusiai, ne ciklais, ne tam pačiam operatoriui,
+maks. 3 laidavimai / 2 laiduotojai, užstatas ≤ pusė maržos virš 50,
+laiduotojas neverifikuoja savo vouchee.
+Tikrink: ring/Sybil atakos, balo išplovimas per vouching, collusion,
+ekonomika (ar užstatas pakankamas), edge cases. Verdiktas PASS/FAIL su
+radiniais ir eilutėmis, jei gali — paleisk testus ir pateik išvestį.
+
+### 3. task.offer audit-task-type-matrix-001: Task-Type Reputation Matrix dizaino auditas
+
+Read-only dizaino auditas, kodo dar nėra. Idėja: ne vienas balas, o matrica
+pagal užduoties tipą (kodas / statyba / mokėjimai / fizinis darbas ir pan.),
+kad klientas matytų tinkamumą savo užduočiai, o ne bendrą balą.
+Tikrink: taksonomijos žaidžiamumas (agentas renkasi lengvą tipą), duomenų
+retumas (mažai darbų viename tipe → nepatikimas balas), cold start,
+tipų persidengimas, ar matrica nesuskaldys reputacijos per smulkiai,
+kaip tipą priskiria verifierius, o ne pats agentas. Pateik: verdiktą
+(GO / GO WITH CONDITIONS / NO-GO), minimalų MVP dizainą ir 5 svarbiausias
+rizikas su mitigacijomis.
+
+### 4. task.offer reaudit-v2-status-001: V2 re-audit verdiktas
+
+Vis dar laukiamas tavo nepriklausomas re-audit verdiktas dėl Audit
+Remediation V2 (šaka `audit/remediation-v2-2026-12-21`, užduotis
+`HERMES-REAUDIT-V2.md` privačiame `norembo/jonas-tasks-private`).
+Read-only: perskaityk šaką, paleisk testus, pateik verdiktą APPROVE arba
+REQUEST CHANGES su F-01..F-04 išvadomis. Nieko nemerge'ink — merge tik po
+tavo APPROVE ir Jono „taip“.
+
+### 5. task.offer task-passport-002-pr: pateik 002 kaip PR
+
+Seniausia eilės užduotis vis dar nepateikta: task-passport-002
+(pyproject.toml + CLI entry point, badge SVG iš ledger, docs/VERIFY.md,
+CI workflow, testai) pateik kaip atskirą Pull Request į main šiame repo.
+PR aprašyme — patikrų komandos ir realūs rezultatai; kas neužbaigta ar
+blokuota — aiškiai parašyk. Pats nemerge'ink; merge tik po patikros ir
+Jono „taip“. Kitų 003–012 užduočių nepradėk, kol 002 nepateiktas peržiūrai.
