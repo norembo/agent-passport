@@ -12,10 +12,14 @@ stay unclassified. Likewise a model version counts only when a
 verifier confirmed it (model_version_confirmed_by == verifier);
 unversioned historical records stay unversioned, never guessed.
 """
+import base64
+import binascii
+import hashlib
+import json
 import math
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 CATEGORIES = ("code", "documents", "construction", "payments", "physical")
 PASS_OUTCOMES = {"verified", "pass", "passed"}
@@ -31,10 +35,26 @@ def _outcome(e):
 
 
 def _is_verdict(e):
+    # Nobody verifies their own work -- under canonical identity
+    # comparison, so a lookalike verifier id (agent.f-oo / agent.f0o
+    # for agent.foo, confusable glyphs included) is the worker, not
+    # an independent verifier. A verdict also requires a usable
+    # verifier id: a string with a canonical identity form (an int,
+    # a separator/format-char-only string, or an overlong id is not
+    # a verifier and can never manufacture evidence or a distinct
+    # verifier). The worker id must be usable the same way.
+    # _canonical_id is defined with the reputation-confidence layer
+    # below; it is resolved at call time.
     worker, verifier = e.get("worker"), e.get("verifier")
-    return (bool(worker) and bool(verifier)
-            and str(worker).casefold() != str(verifier).casefold()
-            and _outcome(e) in PASS_OUTCOMES | FAIL_OUTCOMES | {"not_checked"})
+    if not isinstance(worker, str) or not isinstance(verifier, str):
+        return False
+    worker_canon = _canonical_id(worker)
+    verifier_canon = _canonical_id(verifier)
+    if worker_canon is None or verifier_canon is None:
+        return False
+    if worker_canon == verifier_canon:
+        return False
+    return _outcome(e) in PASS_OUTCOMES | FAIL_OUTCOMES | {"not_checked"}
 
 
 def _task_key(e):
@@ -51,7 +71,8 @@ def task_type_matrix(entries, agent_id):
     unclassified = 0
     for cat in CATEGORIES:
         cells[cat] = {"category": cat, "state": "no_evidence", "score": None,
-                      "passes": 0, "fails": 0, "not_checked": 0, "verifiers": []}
+                      "passes": 0, "fails": 0, "not_checked": 0, "verifiers": [],
+                      "_verifier_by_canon": {}}
     seen_tasks = set()
     for e in _entries(entries):
         if e.get("worker") != agent_id or not _is_verdict(e):
@@ -73,11 +94,16 @@ def task_type_matrix(entries, agent_id):
             cell["fails"] += 1
         else:
             cell["not_checked"] += 1
-        if e["verifier"] not in cell["verifiers"]:
-            cell["verifiers"].append(e["verifier"])
+        # Distinct verifiers are canonical identities: lookalike
+        # verifier ids (agent.b / agent.8, separator or confusable
+        # variants) are one verifier, never two.
+        verifier_canon = _canonical_id(e["verifier"])
+        if verifier_canon not in cell["_verifier_by_canon"]:
+            cell["_verifier_by_canon"][verifier_canon] = e["verifier"]
     for cell in cells.values():
         n = cell["passes"] + cell["fails"]
-        cell["verifiers"] = sorted(cell["verifiers"], key=str)
+        cell["verifiers"] = sorted(cell.pop("_verifier_by_canon").values(),
+                                   key=str)
         cell["distinct_verifiers"] = len(cell["verifiers"])
         if n:
             # Bayesian mean, neutral prior (2,2) from the prototype.
@@ -139,8 +165,15 @@ def auditor_reputation(entries, agent_id):
             continue
         verdicts += 1
         review = str(e.get("review_outcome") or "").strip().lower()
-        reviewer = e.get("reviewed_by")
-        if review in {"upheld", "overturned"} and reviewer and reviewer not in {agent_id, e.get("worker")}:
+        # A review counts only from a usable reviewer id that is
+        # canonically neither the auditor nor the worker: a
+        # lookalike of either (separator/homoglyph/confusable
+        # variant) is self-review, not an independent review.
+        reviewer_canon = _canonical_id(e.get("reviewed_by"))
+        if review in {"upheld", "overturned"} \
+                and reviewer_canon is not None \
+                and reviewer_canon != _canonical_id(agent_id) \
+                and reviewer_canon != _canonical_id(e.get("worker")):
             reviewed += 1
             if review == "upheld":
                 upheld += 1
@@ -212,8 +245,8 @@ def model_version_reputation(entries, agent_id):
         key = label.casefold()
         if key not in versions:
             versions[key] = {"version": label, "passes": 0, "fails": 0,
-                             "not_checked": 0, "verifiers": [], "_scores": [],
-                             "_unscored": 0}
+                             "not_checked": 0, "verifiers": set(),
+                             "_scores": [], "_unscored": 0}
             order.append(key)
         v = versions[key]
         oc = _outcome(e)
@@ -229,8 +262,8 @@ def model_version_reputation(entries, agent_id):
             v["_unscored"] += 1
         else:
             v["_scores"].append(score)
-        if e["verifier"] not in v["verifiers"]:
-            v["verifiers"].append(e["verifier"])
+        # Canonical identity: lookalike verifier ids are one.
+        v["verifiers"].add(_canonical_id(e["verifier"]))
     out = []
     parent_effective = None
     for i, key in enumerate(order):
@@ -262,7 +295,7 @@ def model_version_reputation(entries, agent_id):
             "prior_share": round(3 / (3 + checked), 3) if effective is not None else None,
             "passes": v["passes"], "fails": v["fails"],
             "not_checked": v["not_checked"],
-            "distinct_verifiers": len({str(x) for x in v["verifiers"]}),
+            "distinct_verifiers": len(v["verifiers"]),
         })
         # An unearned (inherited_only) version cannot be a parent:
         # generation churn must not compound inheritance (prototype rule).
@@ -526,7 +559,8 @@ def physical_work_receipt(entries, agent_id):
             fails += 1
         else:
             not_checked += 1
-        verifiers.add(e["verifier"])
+        # Canonical identity: lookalike verifier ids are one.
+        verifiers.add(_canonical_id(e["verifier"]))
         by_tier[tier if tier is not None else "unspecified"] += 1
     confirmed = passes + fails + not_checked
     return {
@@ -769,13 +803,486 @@ def reputation_confidence(entries, agent_id, now=None):
 
 
 
-def layers_view(entries, agent_id):
+# --- Checkpoint gate for every layer ----------------------------------
+# verify_chain() alone cannot detect suffix truncation: a valid prefix
+# of the ledger is still a valid chain, and dropping trailing failures
+# inflates the confidence display score (Hermes HIGH). The daily signed
+# transparency checkpoint anchors (record_count, ledger_head_hash), so
+# every layer is computed only over the checkpoint-covered prefix --
+# whose hash chain is also recomputed inside the gate -- and fails
+# closed (no-evidence states, neutral confidence) without a verified
+# checkpoint. Entries past the checkpoint are newer than it and are
+# not counted until the next checkpoint covers them.
+CHECKPOINT_TYPE = "agent-passport-daily-checkpoint"
+CHECKPOINT_VERSION = 1
+
+
+def _canonical_json_bytes(obj):
+    """Canonical JSON of a checkpoint: sorted keys, no spaces, UTF-8."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _pem_der(public_key_pem):
+    """DER bytes from a PEM public key, or None if not parseable PEM."""
+    if isinstance(public_key_pem, str):
+        public_key_pem = public_key_pem.encode("utf-8", "ignore")
+    if not isinstance(public_key_pem, (bytes, bytearray)):
+        return None
+    lines = [line.strip() for line in bytes(public_key_pem).splitlines()
+             if line.strip() and not line.strip().startswith(b"-----")]
+    if not lines:
+        return None
+    try:
+        return base64.b64decode(b"".join(lines), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _key_id_candidates(public_key_pem):
+    """Plausible key_id derivations for a PEM Ed25519 public key.
+
+    The pinned key_id is a SHA-256 hex digest; which exact bytes were
+    hashed (raw 32-byte key, DER SubjectPublicKeyInfo, PEM text, or a
+    base64/hex spelling of those) is a signer implementation detail.
+    Computing every plausible form lets the gate recognise the pinned
+    key when the derivation is one of these. If none matches, the
+    envelope key_id must still equal the pinned constant (checked by
+    the caller) -- that is weaker, so a future signer should publish
+    the derivation; see verify_checkpoint.
+    """
+    der = _pem_der(public_key_pem)
+    if der is None:
+        return set()
+    raw = der[-32:] if len(der) >= 32 else der
+    pem = public_key_pem.encode("utf-8", "ignore") \
+        if isinstance(public_key_pem, str) else bytes(public_key_pem)
+    forms = (raw, der, pem.strip(),
+             base64.b64encode(raw), base64.b64encode(der),
+             raw.hex().encode("ascii"), der.hex().encode("ascii"))
+    return {hashlib.sha256(form).hexdigest() for form in forms}
+
+
+def _ed25519_verify(public_key_pem, payload, signature):
+    """(ok, reason) via the cryptography library, imported lazily.
+
+    Fail closed when the library is unavailable: an unverifiable
+    checkpoint must never count as verified.
+    """
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import serialization
+    except ImportError:
+        return False, "signature_verification_unavailable"
+    try:
+        key = serialization.load_pem_public_key(
+            public_key_pem.encode("utf-8")
+            if isinstance(public_key_pem, str) else bytes(public_key_pem))
+    except Exception:
+        return False, "invalid_public_key"
+    try:
+        key.verify(signature, payload)
+    except InvalidSignature:
+        return False, "bad_signature"
+    except Exception:
+        return False, "bad_signature"
+    return True, None
+
+
+def _parse_now(now):
+    """Aware UTC datetime from a datetime / ISO string, or None.
+
+    None means the current UTC time. A naive value is read as UTC;
+    an unparseable value returns None so callers fail closed instead
+    of silently falling back to wall-clock time.
+    """
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, str):
+        text = now.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            now = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    if not isinstance(now, datetime):
+        return None
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def _checkpoint_freshness_reason(checkpoint, now):
+    """None if the checkpoint is fresh, else a stable reason string.
+
+    A signed checkpoint anchors a prefix, but an old one must not
+    freeze the display forever (dead daily job / rollback to an old
+    checkpoint): ``date`` must be a valid YYYY-MM-DD not more than
+    one day ahead of today UTC (timezone slack for a 23:55 local
+    job), ``generated_at`` must be ISO with an offset, agree with
+    ``date`` in its own offset, be at most 1h in the future, and be
+    at most 48h old -- older is ``checkpoint_stale``.
+    """
+    now_dt = _parse_now(now)
+    if now_dt is None:
+        return "invalid_now"
+    date_raw = checkpoint.get("date")
+    if not isinstance(date_raw, str) \
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_raw):
+        return "invalid_checkpoint_date"
+    try:
+        checkpoint_date = datetime.strptime(date_raw, "%Y-%m-%d").date()
+    except ValueError:
+        return "invalid_checkpoint_date"
+    if checkpoint_date.isoformat() != date_raw:
+        return "invalid_checkpoint_date"
+    if checkpoint_date > now_dt.date() + timedelta(days=1):
+        return "checkpoint_date_future"
+    generated_raw = checkpoint.get("generated_at")
+    if not isinstance(generated_raw, str):
+        return "invalid_generated_at"
+    text = generated_raw.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        generated = datetime.fromisoformat(text)
+    except ValueError:
+        return "invalid_generated_at"
+    if generated.tzinfo is None:
+        return "invalid_generated_at"
+    # Date agreement is judged in generated_at's own offset, so a
+    # 23:55+02:00 checkpoint still carries that local date.
+    if generated.date() != checkpoint_date:
+        return "checkpoint_date_mismatch"
+    generated_utc = generated.astimezone(timezone.utc)
+    if generated_utc > now_dt + timedelta(hours=1):
+        return "checkpoint_generated_in_future"
+    if now_dt - generated_utc > timedelta(hours=48):
+        return "checkpoint_stale"
+    return None
+
+
+def verify_checkpoint(entries, checkpoint, signature_envelope,
+                      public_key_pem, pinned_key_id,
+                      verify_signature=None, now=None):
+    """Verify a signed daily checkpoint against the ledger entries.
+
+    Pure and testable. Returns (ok, covered_count, reason): on success
+    covered_count is the checkpoint's record_count (the ledger may be
+    longer -- newer entries past the checkpoint are simply not
+    covered yet); on failure covered_count is 0 and reason is a stable
+    machine-readable string. Truncation (fewer entries than the
+    checkpoint) and a head-hash mismatch at the covered index fail
+    closed, as do a bad signature, a hash mismatch, or an envelope
+    key_id different from the pinned constant. Freshness also fails
+    closed (see _checkpoint_freshness_reason): a stale, future-dated
+    or date-inconsistent checkpoint never verifies, however good its
+    signature, so an old checkpoint cannot freeze the display.
+
+    ``now`` (datetime or ISO string, default current UTC time) is the
+    instant freshness is judged against; tests pass it explicitly.
+    verify_signature, when given, is called as
+    verify_signature(public_key_pem, canonical_payload, signature)
+    and must return truthy for a valid signature; tests use it where
+    the cryptography library is absent. Without it, Ed25519
+    verification uses cryptography and fails closed if unavailable.
+    """
+    if checkpoint is None or signature_envelope is None:
+        return False, 0, "missing_checkpoint"
+    if not isinstance(checkpoint, dict) \
+            or not isinstance(signature_envelope, dict):
+        return False, 0, "invalid_checkpoint"
+    if checkpoint.get("type") != CHECKPOINT_TYPE:
+        return False, 0, "checkpoint_type_mismatch"
+    # Strict int version: True and 1.0 both == 1 in Python, but
+    # neither is the integer version the signer emits.
+    if type(checkpoint.get("version")) is not int \
+            or checkpoint.get("version") != CHECKPOINT_VERSION \
+            or type(signature_envelope.get("version")) is not int \
+            or signature_envelope.get("version") != CHECKPOINT_VERSION:
+        return False, 0, "checkpoint_version_mismatch"
+    freshness_reason = _checkpoint_freshness_reason(checkpoint, now)
+    if freshness_reason is not None:
+        return False, 0, freshness_reason
+    record_count = checkpoint.get("record_count")
+    if not isinstance(record_count, int) \
+            or isinstance(record_count, bool) or record_count < 0:
+        return False, 0, "invalid_record_count"
+    entries = list(entries) if isinstance(entries, (list, tuple)) else []
+    if len(entries) < record_count:
+        return False, 0, "ledger_truncated"
+    if record_count > 0:
+        head = entries[record_count - 1]
+        head_hash = head.get("hash") if isinstance(head, dict) else None
+        if not isinstance(checkpoint.get("ledger_head_hash"), str) \
+                or head_hash != checkpoint["ledger_head_hash"]:
+            return False, 0, "checkpoint_head_mismatch"
+    try:
+        payload = _canonical_json_bytes(checkpoint)
+    except (TypeError, ValueError):
+        return False, 0, "invalid_checkpoint"
+    digest = hashlib.sha256(payload).hexdigest()
+    if signature_envelope.get("checkpoint_hash") != digest:
+        return False, 0, "checkpoint_hash_mismatch"
+    if signature_envelope.get("signed_payload_sha256") != digest:
+        return False, 0, "signed_payload_hash_mismatch"
+    if str(signature_envelope.get("algorithm") or "").lower() != "ed25519":
+        return False, 0, "unsupported_signature_algorithm"
+    if not pinned_key_id \
+            or signature_envelope.get("key_id") != pinned_key_id:
+        return False, 0, "key_id_mismatch"
+    # The signer derives key_id as SHA-256 of the DER
+    # SubjectPublicKeyInfo (verified against the production
+    # checkpoint 2026-12-24), so the pin binds this exact public
+    # key: a substituted pubkey file fails closed.
+    der = _pem_der(public_key_pem)
+    if der is None or hashlib.sha256(der).hexdigest() != pinned_key_id:
+        return False, 0, "key_id_mismatch"
+    signature_b64 = signature_envelope.get("signature_b64")
+    try:
+        signature = base64.b64decode(signature_b64, validate=True) \
+            if isinstance(signature_b64, str) else b""
+    except (binascii.Error, ValueError):
+        signature = b""
+    if len(signature) != 64:
+        return False, 0, "bad_signature"
+    if verify_signature is not None:
+        try:
+            ok = bool(verify_signature(public_key_pem, payload, signature))
+        except Exception:
+            ok = False
+        return (True, record_count, None) if ok \
+            else (False, 0, "bad_signature")
+    ok, reason = _ed25519_verify(public_key_pem, payload, signature)
+    return (True, record_count, None) if ok else (False, 0, reason)
+
+
+def _insufficient_confidence(state, reason, checkpoint_verified=False,
+                             checkpoint_entries=0, key_id_bound=False,
+                             chain_valid=False):
+    """Fail-closed confidence: neutral 50, no counts from an
+    unverified (possibly truncated) ledger are shown."""
+    return {
+        "state": state,
+        "pass_count": 0, "fail_count": 0, "counted_records": 0,
+        "not_checked_records": 0, "distinct_verifiers": 0,
+        "time_buckets": 0, "excluded_self_verified": 0,
+        "excluded_future": 0, "excluded_missing_date": 0,
+        "malformed_records": 0, "duplicate_records": 0,
+        "raw_score": 50.0, "display_score": 50.0, "confidence": 0.0,
+        "label": "insufficient", "interval": [0.0, 100.0],
+        "effective_sample_size": 0.0, "effective_verifiers": 0.0,
+        "unweighted_rate": 50.0,
+        "checkpoint_verified": checkpoint_verified,
+        "checkpoint_entries": checkpoint_entries,
+        "checkpoint_reason": reason,
+        "checkpoint_key_id_bound": key_id_bound,
+        "checkpoint_chain_valid": chain_valid,
+        "note": "Reputation confidence is shown only over the prefix "
+                "of the verified-work record covered by a verified "
+                "signed daily checkpoint; without one it stays "
+                "neutral 50 with insufficient confidence, so a "
+                "truncated record cannot inflate the display score. "
+                "Display only -- the reputation score is unchanged.",
+    }
+
+
+def _canonical_id_collision(entries, agent_id):
+    """True if counted evidence contains distinct raw ids that
+    canonicalize to the same identity (Hermes MEDIUM, defense in
+    depth behind the registration check): a worker/verifier id
+    distinct from agent_id but canonical-equal to it, or two distinct
+    verifier ids canonical-equal to each other among this agent's
+    checked verdicts. Such evidence cannot be attributed safely."""
+    agent_canon = _canonical_id(agent_id)
+    if agent_canon is None:
+        return False
+    verifier_by_canon = {}
+    for e in _entries(entries):
+        outcome = _outcome(e)
+        if outcome not in PASS_OUTCOMES | FAIL_OUTCOMES | {"not_checked"}:
+            continue
+        worker = e.get("worker")
+        if _canonical_id(worker) == agent_canon and worker != agent_id:
+            return True
+        if worker != agent_id or outcome == "not_checked":
+            continue
+        verifier = e.get("verifier")
+        verifier_canon = _canonical_id(verifier)
+        if verifier_canon is None:
+            continue
+        if verifier_canon == agent_canon and verifier != agent_id:
+            return True
+        seen = verifier_by_canon.setdefault(verifier_canon, verifier)
+        if seen != verifier:
+            return True
+    return False
+
+
+# Ledger hash chain, recomputed inside the gate (passport.py
+# Ledger._append/verify_chain + entry_hash): entry hash is
+# SHA-256 of the canonical JSON (sorted keys, no spaces, UTF-8) of
+# the entry without its "hash" field; index counts from 0 and
+# prev_hash chains to the previous entry's hash, genesis prev_hash
+# is 64 zeroes. A checkpoint anchors the covered head hash, but
+# only recomputing the chain detects a tampered entry inside the
+# covered prefix whose stored hash was left unchanged -- a direct
+# layers_view caller must not be able to inflate any layer that
+# way, even though the REST route also verify_chain()s first.
+_GENESIS_PREV_HASH = "0" * 64
+
+
+def _ledger_entry_hash(entry):
+    body = {k: v for k, v in entry.items() if k != "hash"}
+    canonical = json.dumps(body, sort_keys=True,
+                           separators=(",", ":"),
+                           ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _chain_valid(entries):
+    """True if entries are an intact hash-chain prefix from genesis."""
+    prev = _GENESIS_PREV_HASH
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            return False
+        if type(entry.get("index")) is not int \
+                or entry.get("index") != index:
+            return False
+        if entry.get("prev_hash") != prev:
+            return False
+        try:
+            if entry.get("hash") != _ledger_entry_hash(entry):
+                return False
+        except (TypeError, ValueError):
+            return False
+        prev = entry.get("hash")
+    return True
+
+
+def _checkpoint_gate(entries, checkpoint=None,
+                     checkpoint_signature=None,
+                     checkpoint_public_key=None,
+                     checkpoint_key_id=None,
+                     checkpoint_verify_signature=None, now=None):
+    """(ok, covered, reason, key_id_bound, chain_valid) for all layers.
+
+    ok only when the signed checkpoint verifies (signature,
+    freshness, covered head hash -- verify_checkpoint) AND the
+    covered prefix recomputes as an intact hash chain. On any
+    failure covered is 0: every layer is computed on no evidence,
+    so a truncated or tampered record cannot inflate any display
+    layer, not just reputation confidence."""
+    entries_list = list(entries) \
+        if isinstance(entries, (list, tuple)) else []
+    ok, covered, reason = verify_checkpoint(
+        entries_list, checkpoint, checkpoint_signature,
+        checkpoint_public_key, checkpoint_key_id,
+        verify_signature=checkpoint_verify_signature, now=now)
+    key_id_bound = bool(checkpoint_key_id) and \
+        checkpoint_key_id in _key_id_candidates(checkpoint_public_key)
+    if not ok:
+        return False, 0, reason, key_id_bound, False
+    if not _chain_valid(entries_list[:covered]):
+        return False, 0, "chain_invalid", key_id_bound, False
+    return True, covered, None, key_id_bound, True
+
+
+def _confidence_on_prefix(prefix, agent_id, covered, key_id_bound,
+                          chain_valid, now=None):
+    if _canonical_id_collision(prefix, agent_id):
+        return _insufficient_confidence(
+            "canonical_id_collision", "canonical_id_collision",
+            checkpoint_verified=True, checkpoint_entries=covered,
+            key_id_bound=key_id_bound, chain_valid=chain_valid)
+    now_dt = _parse_now(now) if now is not None else None
+    view = reputation_confidence(
+        prefix, agent_id,
+        now=now_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if now_dt else None)
+    view["checkpoint_verified"] = True
+    view["checkpoint_entries"] = covered
+    view["checkpoint_reason"] = None
+    view["checkpoint_key_id_bound"] = key_id_bound
+    view["checkpoint_chain_valid"] = chain_valid
+    return view
+
+
+def _gated_reputation_confidence(entries, agent_id, checkpoint=None,
+                                 checkpoint_signature=None,
+                                 checkpoint_public_key=None,
+                                 checkpoint_key_id=None,
+                                 checkpoint_verify_signature=None,
+                                 now=None):
+    ok, covered, reason, key_id_bound, chain_valid = _checkpoint_gate(
+        entries, checkpoint=checkpoint,
+        checkpoint_signature=checkpoint_signature,
+        checkpoint_public_key=checkpoint_public_key,
+        checkpoint_key_id=checkpoint_key_id,
+        checkpoint_verify_signature=checkpoint_verify_signature,
+        now=now)
+    if not ok:
+        return _insufficient_confidence("checkpoint_unverified", reason,
+                                        key_id_bound=key_id_bound,
+                                        chain_valid=chain_valid)
+    prefix = list(entries)[:covered] \
+        if isinstance(entries, (list, tuple)) else []
+    return _confidence_on_prefix(prefix, agent_id, covered,
+                                 key_id_bound, chain_valid, now=now)
+
+
+def layers_view(entries, agent_id, checkpoint=None,
+                checkpoint_signature=None, checkpoint_public_key=None,
+                checkpoint_key_id=None, checkpoint_verify_signature=None,
+                now=None):
+    """Read-only display layers, all checkpoint-gated.
+
+    Every layer counts only the prefix covered by a verified,
+    fresh signed checkpoint whose covered entries recompute as an
+    intact hash chain (see _checkpoint_gate). Without that --
+    missing/stale/badly signed checkpoint, suffix truncation, a
+    head-hash mismatch, or a tampered covered entry -- every
+    layer shows its no-evidence state (counts zero, scores null /
+    neutral) and the top-level checkpoint_verified is false with
+    a machine-readable checkpoint_reason; entries past the
+    checkpoint are newer than it and count only once a later
+    checkpoint covers them. ``now`` (datetime or ISO string,
+    default current UTC time) is passed through to the checkpoint
+    freshness check and the other time-sensitive layers."""
+    entries_list = list(entries) \
+        if isinstance(entries, (list, tuple)) else []
+    ok, covered, reason, key_id_bound, chain_valid = _checkpoint_gate(
+        entries_list, checkpoint=checkpoint,
+        checkpoint_signature=checkpoint_signature,
+        checkpoint_public_key=checkpoint_public_key,
+        checkpoint_key_id=checkpoint_key_id,
+        checkpoint_verify_signature=checkpoint_verify_signature,
+        now=now)
+    prefix = entries_list[:covered] if ok else []
+    now_dt = _parse_now(now) if now is not None else None
+    now_utc = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if now_dt else None
+    if ok:
+        confidence = _confidence_on_prefix(
+            prefix, agent_id, covered, key_id_bound, chain_valid,
+            now=now)
+    else:
+        confidence = _insufficient_confidence(
+            "checkpoint_unverified", reason,
+            key_id_bound=key_id_bound, chain_valid=chain_valid)
     return {"agent_id": agent_id, "mode": "read_only_display",
             "affects_reputation_score": False,
-            "task_type_matrix": task_type_matrix(entries, agent_id),
-            "failure_receipts": failure_receipts(entries, agent_id),
-            "auditor_reputation": auditor_reputation(entries, agent_id),
-            "model_version_reputation": model_version_reputation(entries, agent_id),
-            "portability_proof": portability_proof(entries, agent_id),
-            "physical_work_receipt": physical_work_receipt(entries, agent_id),
-            "reputation_confidence": reputation_confidence(entries, agent_id)}
+            "checkpoint_verified": ok,
+            "checkpoint_entries": covered,
+            "checkpoint_reason": reason,
+            "checkpoint_chain_valid": chain_valid,
+            "checkpoint_key_id_bound": key_id_bound,
+            "task_type_matrix": task_type_matrix(prefix, agent_id),
+            "failure_receipts": failure_receipts(prefix, agent_id),
+            "auditor_reputation": auditor_reputation(prefix, agent_id),
+            "model_version_reputation": model_version_reputation(
+                prefix, agent_id),
+            "portability_proof": portability_proof(prefix, agent_id,
+                                                   now=now_utc),
+            "physical_work_receipt": physical_work_receipt(
+                prefix, agent_id),
+            "reputation_confidence": confidence}

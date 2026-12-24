@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """VELORA VAP REST reference server. Python standard library only."""
+import base64
+import copy
 import hashlib
 import json
 import hmac
@@ -11,7 +13,7 @@ import time
 import uuid
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -19,17 +21,131 @@ SDK_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", 
 if SDK_PATH not in sys.path:
     sys.path.insert(0, SDK_PATH)
 
-from vap import Bus, Registry, validate_agent, validate, verify_ed25519
-from storage import SQLiteStore
+from vap import (Bus, Registry, validate_agent, validate, verify_ed25519,
+                 parse_ed25519_public_key, canonical_ed25519_public_key)
+from storage import (SQLiteStore, canonical_agent_id, join_id_rejection,
+                     registration_id_rejection,
+                     _ALT_KEY_FIELDS, _ed25519_raw_tolerant,
+                     _recognized_material_raws, _retired_material,
+                     _top_level_extra_material, _validate_history)
 PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
 from layers import layers_view
-from relay import Relay, RelayError, make_envelope, solve_pow, ed25519_keypair
+from relay import (Relay, RelayError, make_envelope, solve_pow,
+                   ed25519_keypair, validate_public_key, verify_envelope,
+                   _parse_stored_key_material)
 from mcp_relay import McpRelay
 from assign import (assign_verifier, audit_seed, commitment_for_nonce,
                     derive_nonce, sample_verified_entries)
+
+# Daily signed transparency checkpoint anchoring the verified-work
+# record. Reputation confidence (GET /v1/layers/{id}) is computed only
+# over the checkpoint-covered prefix and fails closed without a
+# verified checkpoint, so a suffix-truncated ledger cannot inflate
+# the display score. The key_id is pinned here in code; the checkpoint
+# and public key files themselves are operator-published.
+CHECKPOINT_PINNED_KEY_ID = "6cb2aa2d238aba3d2f7b607c7ce8c4560fac64030801ac1318ac72cdc172c85a"
+CHECKPOINT_DIR_DEFAULT = "/opt/fixa/landing/transparency/checkpoints"
+CHECKPOINT_PUBKEY_DEFAULT = "/opt/fixa/landing/transparency/keys/simulated-hsm-server-key.pub.pem"
+
+# The one agent-id grammar every issuance surface shares with the
+# relay: agent. plus 2-41 chars, starting alphanumeric. Ids outside
+# it must never be issued here -- startup drops non-grammar store
+# ids from the relay reserved set, so issuing one would let the
+# relay hand a canonical lookalike of it to someone else.
+AGENT_ID_RE = re.compile(r"agent\.[a-z0-9][a-z0-9_-]{1,40}")
+
+
+def _supplied_key_prime_order_ok(public_key):
+    """True if a supplied registration public_key may be issued.
+
+    Absent/None/"" stays allowed (keyless registration; workers
+    require a key separately when signatures are on). A supplied
+    key -- string in any accepted Ed25519 encoding, or a dict
+    carrying key/public_key/publicKey/pem material that all names
+    the same key -- must parse and be a prime-order point
+    (relay.validate_public_key): order-4/order-8 and other
+    small/mixed-order or off-curve keys are forgeable/invalid and
+    must never be issued at /v1/agents or /v1/workers, matching
+    /v1/join and the storage layer's fresh/recovery rule.
+    """
+    if public_key is None or public_key == "":
+        return True
+    values = [public_key]
+    if isinstance(public_key, dict):
+        algorithm = public_key.get("algorithm", "ed25519")
+        if not isinstance(algorithm, str) \
+                or algorithm.strip().casefold() != "ed25519":
+            return False
+        values = [public_key[name]
+                  for name in ("key", "public_key", "publicKey", "pem")
+                  if public_key.get(name) not in (None, "")]
+        if not values:
+            return False
+    raws = []
+    for value in values:
+        try:
+            raw = value if isinstance(value, (bytes, bytearray)) \
+                else parse_ed25519_public_key(value)
+            raws.append(validate_public_key(raw))
+        except Exception:
+            return False
+    return len(set(raws)) == 1
+
+
+def _load_checkpoint_kwargs():
+    """Latest daily checkpoint as layers_view kwargs, or {} on any
+    failure (missing/unparseable files fail closed: confidence stays
+    neutral/insufficient, the other layers still serve). Latest is
+    the maximum YYYY-MM-DD.json date, excluding .sig.json envelopes
+    and future-dated filenames (more than one day ahead of today
+    UTC, the timezone slack layers.verify_checkpoint allows), so a
+    planted 2999-dated copy can never win the loader. The filename
+    date must equal the checkpoint content ``date``; on mismatch
+    this fails closed with {} rather than falling back to an older
+    checkpoint, which would be a rollback."""
+    try:
+        checkpoint_dir = Path(os.getenv("AGENT_PASSPORT_CHECKPOINT_DIR")
+                              or CHECKPOINT_DIR_DEFAULT)
+        pubkey_path = Path(os.getenv("AGENT_PASSPORT_CHECKPOINT_PUBKEY")
+                           or CHECKPOINT_PUBKEY_DEFAULT)
+        cutoff = datetime.now(timezone.utc).date() + timedelta(days=1)
+        dated = []
+        for path in checkpoint_dir.glob("*.json"):
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.json", path.name):
+                continue  # excludes YYYY-MM-DD.sig.json
+            try:
+                file_date = datetime.strptime(path.name[:10],
+                                              "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if file_date.isoformat() != path.name[:10] \
+                    or file_date > cutoff:
+                continue  # malformed or future-dated filename
+            dated.append((file_date, path))
+        if not dated:
+            return {}
+        latest_date, latest = max(dated, key=lambda item: item[0])
+        signature_path = latest.with_name(latest.stem + ".sig.json")
+        for path in (latest, signature_path, pubkey_path):
+            if path.stat().st_size > 1_000_000:
+                return {}
+        checkpoint = json.loads(latest.read_text(encoding="utf-8"))
+        signature = json.loads(signature_path.read_text(encoding="utf-8"))
+        if not isinstance(checkpoint, dict) \
+                or not isinstance(signature, dict):
+            return {}
+        if checkpoint.get("date") != latest_date.isoformat():
+            return {}  # filename/content mismatch: fail closed
+        return {"checkpoint": checkpoint,
+                "checkpoint_signature": signature,
+                "checkpoint_public_key": pubkey_path.read_bytes(),
+                "checkpoint_key_id": CHECKPOINT_PINNED_KEY_ID}
+    except Exception:
+        return {}
+
 
 GOFUNDME_URL = "https://www.gofundme.com/f/help-build-the-trust-layer-for-ai-agents"
 SUPPORT_TASK = {
@@ -212,8 +328,18 @@ class VAPApplication:
         if db_path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self.store = store or SQLiteStore(db_path)
+        # Startup identity bookkeeping needs every stored agent --
+        # all statuses, past the public listing cap -- or a restart
+        # forgets suspended/history-bearing agents and frees their
+        # ids. list_agents (active-only, capped) is for GET endpoints.
+        def _all_store_agents():
+            list_all = getattr(self.store, "list_all_agents", None)
+            if callable(list_all):
+                return list_all()
+            return self.store.list_agents(limit=500)
+        self._all_store_agents = _all_store_agents
         self.registry = Registry()
-        for agent in self.store.list_agents():
+        for agent in self._all_store_agents():
             try:
                 self.registry.register(agent)
             except ValueError:
@@ -238,7 +364,6 @@ class VAPApplication:
             os.path.join(os.path.dirname(os.path.abspath(db_path)), "relay-state.json"))
         # Passport-bound keys: known agents can only register with their
         # passport Ed25519 key; known ids without a key stay reserved.
-        import base64 as _b64
         # Known passport identities stay reserved even if every lookup
         # below fails: without a bound key they must never become
         # first-come registrations (Hermes HIGH, conditional deploy risk).
@@ -260,20 +385,25 @@ class VAPApplication:
         for _pf in _passport_files:
             try:
                 _pd = json.loads(_pf.read_text(encoding="utf-8"))
+                if not isinstance(_pd, dict) \
+                        or not isinstance(_pd.get("agent_id"), str) \
+                        or not AGENT_ID_RE.fullmatch(_pd["agent_id"]):
+                    raise ValueError("passport agent_id outside grammar")
                 _pk = (_pd.get("public_key") or {})
                 if _pk.get("algorithm") == "ed25519" and _pk.get("key"):
-                    _der = _b64.b64decode("".join(
+                    _der = base64.b64decode("".join(
                         l for l in _pk["key"].splitlines()
                         if l and not l.startswith("-----")))
                     if len(_der) < 32:
                         raise ValueError("short passport key")
-                    bound_keys[_pd["agent_id"]] = _b64.b64encode(_der[-32:]).decode()
+                    bound_keys[_pd["agent_id"]] = \
+                        base64.b64encode(_der[-32:]).decode()
                 else:
                     reserved.add(_pd["agent_id"])
             except Exception:
                 reserved.add(_pf.stem)  # fail closed per-file
         try:
-            for _a in self.store.list_agents(limit=500):
+            for _a in self._all_store_agents():
                 _aid = _a.get("id")
                 if isinstance(_aid, str) and _aid not in bound_keys:
                     reserved.add(_aid)
@@ -284,7 +414,12 @@ class VAPApplication:
         # Drop malformed ids so one bad record cannot disable the relay;
         # known ids above are well-formed and stay reserved.
         reserved = {r for r in reserved
-                    if isinstance(r, str) and re.fullmatch(r"agent\.[a-z0-9][a-z0-9_-]{1,40}", r)}
+                    if isinstance(r, str) and AGENT_ID_RE.fullmatch(r)}
+        # Kept for /v1/join: a fresh join must respect the same
+        # reserved/bound identities the relay does, even when the
+        # relay itself is down (self.relay is None).
+        self.reserved_ids = set(reserved)
+        self.bound_keys = dict(bound_keys)
         if relay_state is not None and (not bound_keys or _store_lookup_failed):
             # Production relay with no passport-bound keys = identity
             # takeover surface. Fail closed; rest of site stays up.
@@ -300,9 +435,834 @@ class VAPApplication:
         self.mcp = (McpRelay.from_env(self.relay, make_envelope, solve_pow,
                                       ed25519_keypair)
                     if self.relay is not None else None)
+        # A passport file still naming a rotated-out key A must not
+        # re-bind the identity to A on restart when the store /
+        # registry / relay already moved to B with A retired:
+        # bound_keys would otherwise deadlock re-registration
+        # (relay demands A, cross-surface auth demands B).
+        self._sync_bound_keys_from_rotated_surfaces()
+
+    def _sync_bound_keys_from_rotated_surfaces(self):
+        """Startup bound-key reconciliation after a rotation.
+
+        For each passport-bound id, if the bound (passport) key is
+        retired on a surface that names exactly one other current
+        key -- the store record (agent_keys retired rows included),
+        the registry record, or the active relay agent -- that
+        current key B wins and replaces the bound key in both the
+        app and the relay. Surfaces disagreeing on B, a blocked
+        record, or no retired evidence leave the passport binding
+        untouched (fail closed; the relay still exempts an
+        existing agent re-registering with its current key)."""
+        relay = getattr(self, "relay", None)
+        for agent_id, bound in list(
+                getattr(self, "bound_keys", {}).items()):
+            bound_raws = self._key_material_raws(bound)
+            if len(bound_raws) != 1:
+                continue
+            bound_raw = next(iter(bound_raws))
+            records = []
+            try:
+                stored = self.store.get_agent(agent_id)
+            except Exception:
+                stored = None
+            if isinstance(stored, dict):
+                records.append(("store", stored))
+            registry_agent = getattr(self.registry, "agents",
+                                     {}).get(agent_id)
+            if isinstance(registry_agent, dict):
+                records.append(("registry", registry_agent))
+            if relay is not None:
+                relay_lock = getattr(relay, "lock", None)
+                if relay_lock is not None:
+                    with relay_lock:
+                        relay_agent = dict(getattr(
+                            relay, "agents", {}).get(agent_id) or {})
+                else:
+                    relay_agent = dict(getattr(
+                        relay, "agents", {}).get(agent_id) or {})
+                if relay_agent:
+                    records.append(("relay", relay_agent))
+            candidates = set()
+            for surface, record in records:
+                if self._record_blocked(record):
+                    continue
+                retired = self._retired_key_raws(record)
+                if surface == "store":
+                    table_retired = getattr(
+                        self.store, "agent_retired_key_raws", None)
+                    if callable(table_retired):
+                        try:
+                            table_raws, table_blocked = \
+                                table_retired(agent_id)
+                        except Exception:
+                            continue
+                        if table_blocked:
+                            continue
+                        retired |= set(table_raws)
+                if surface == "registry":
+                    retired |= set(getattr(
+                        self.registry, "_retired_key_history",
+                        {}).get(agent_id, ()))
+                current = self._key_material_raws(
+                    record.get("public_key"))
+                if bound_raw in retired and len(current) == 1:
+                    current_raw = next(iter(current))
+                    if current_raw != bound_raw \
+                            and current_raw not in retired:
+                        candidates.add(current_raw)
+            if len(candidates) == 1:
+                new_bound = base64.b64encode(
+                    next(iter(candidates))).decode()
+                self.bound_keys[agent_id] = new_bound
+                if relay is not None and isinstance(
+                        getattr(relay, "bound_keys", None), dict) \
+                        and agent_id in relay.bound_keys:
+                    relay.bound_keys[agent_id] = new_bound
 
     def close(self):
         self.store.close()
+
+    def _identity_surfaces(self):
+        """(existing_ids, reserved_ids) across every identity surface.
+
+        Passport files, the in-memory registry, all stored agents
+        (any status -- joined agents live store-only and are not in
+        the registry), relay agents, and the reserved/bound sets
+        from startup plus the relay's own. Callers hold self.lock so
+        the check and the registration it guards cannot race a
+        concurrent join/registration of the same or a lookalike id.
+        """
+        existing_ids = set()
+        if PASSPORT_PATH.exists():
+            existing_ids |= {p.stem for p in PASSPORT_PATH.glob("*.json")}
+        existing_ids |= set(getattr(self.registry, "agents", {}))
+        existing_ids |= {a.get("id")
+                         for a in self._all_store_agents()}
+        reserved_ids = (set(getattr(self, "reserved_ids", ()))
+                        | set(getattr(self, "bound_keys", ())))
+        relay = getattr(self, "relay", None)
+        if relay is not None:
+            def _relay_ids():
+                return (set(getattr(relay, "agents", {})),
+                        set(getattr(relay, "reserved_ids", ()))
+                        | set(getattr(relay, "bound_keys", {})))
+            relay_lock = getattr(relay, "lock", None)
+            if relay_lock is not None:
+                with relay_lock:
+                    relay_agents, relay_reserved = _relay_ids()
+            else:
+                relay_agents, relay_reserved = _relay_ids()
+            existing_ids |= relay_agents
+            reserved_ids |= relay_reserved
+        return existing_ids, reserved_ids
+
+    def _registration_rejection(self, agent_id):
+        """Join issuance check for /v1/agents and /v1/workers.
+
+        Exact re-registering an id already in the registry is
+        allowed (the registry enforces its same-key rule); any
+        other id -- store-only joined, passport, relay, reserved/
+        bound, or a canonical lookalike of any of those -- is
+        rejected, so these endpoints cannot bypass the reserved/
+        canonical issuance rules /v1/join applies or overwrite a
+        joined identity's key. Caller holds self.lock.
+        """
+        existing_ids, reserved_ids = self._identity_surfaces()
+        return registration_id_rejection(
+            agent_id, getattr(self.registry, "agents", {}),
+            existing_ids, reserved_ids)
+
+    def _record_issued_id(self, agent_id):
+        """Keep an issued id reserved for join/registration even if
+        its store record is later removed. (Not added to the relay's
+        reserved set: the agent must still be able to register
+        there under its own id.) Caller holds self.lock."""
+        if not hasattr(self, "reserved_ids"):
+            self.reserved_ids = set()
+        self.reserved_ids.add(agent_id)
+
+    def _registry_snapshot(self, agent_id):
+        """Deep snapshot of one registry identity (record plus
+        ever-used/retired key sets) for rollback. Caller holds
+        self.lock."""
+        registry = self.registry
+        return (
+            copy.deepcopy(registry.agents.get(agent_id)),
+            agent_id in registry.agents,
+            copy.deepcopy(getattr(registry, "_key_history", {})
+                          .get(agent_id)),
+            agent_id in getattr(registry, "_key_history", {}),
+            copy.deepcopy(getattr(registry, "_retired_key_history", {})
+                          .get(agent_id)),
+            agent_id in getattr(registry, "_retired_key_history", {}))
+
+    def _registry_restore(self, agent_id, snapshot):
+        """Undo any registry mutation for one identity since the
+        snapshot (see _registry_snapshot). Caller holds self.lock."""
+        record, had_record, known, had_known, retired, had_retired = \
+            snapshot
+        registry = self.registry
+        if had_record:
+            registry.agents[agent_id] = record
+        else:
+            registry.agents.pop(agent_id, None)
+        for attr, value, had in (
+                ("_key_history", known, had_known),
+                ("_retired_key_history", retired, had_retired)):
+            history = getattr(registry, attr, None)
+            if history is None:
+                continue
+            if had:
+                history[agent_id] = value
+            else:
+                history.pop(agent_id, None)
+
+    def _supplied_key_is_retired(self, agent):
+        """True if a registration's supplied key material (public_key
+        or alternate publicKey/pem/x) is retired on any surface
+        for that id -- re-registering with a rotated-out key must
+        fail even if one surface still lists it as current.
+        Caller holds self.lock."""
+        supplied = set()
+        supplied |= self._key_material_raws(agent.get("public_key"))
+        for name in _ALT_KEY_FIELDS:
+            if agent.get(name) not in (None, ""):
+                supplied |= self._key_material_raws(agent[name])
+        return bool(supplied
+                    & self._retired_public_key_raws(agent.get("id")))
+
+    def _register_registry_and_store(self, agent):
+        """Registry + store registration as one atomic step.
+
+        The registry merges first (history union, same-key rule),
+        then the merged record is persisted. If the store rejects
+        it -- e.g. a conflicting top-level x/publicKey/pem
+        alternate field the registry tolerated -- the registry
+        mutation is rolled back to its prior record/history, so
+        a 409 never leaves a half-registered identity behind on
+        one surface. Caller holds self.lock."""
+        agent_id = agent.get("id")
+        snapshot = self._registry_snapshot(agent_id)
+        try:
+            merged = self.registry.register(agent)
+            return self.store.register_agent(merged) or merged
+        except Exception:
+            self._registry_restore(agent_id, snapshot)
+            raise
+
+    def _propagate_registry_rotation(self, agent_id, new_key, old_raw):
+        """Apply a relay key rotation to the registry record.
+
+        Uses Registry.rotate_key (retired union, alternate fields
+        dropped, ever-used checks), then ensures the record tells
+        the whole story: the old key is in retired_keys even if
+        the registry's outgoing current was a different stale key,
+        and key_history has the outgoing entries rotated plus one
+        active entry for the new key. Idempotent when the record
+        already names the new key (partial propagation converges
+        instead of failing on ever-used material). Raises
+        ValueError if the rotation cannot apply; callers
+        pre-validate with a snapshot/restore trial before the
+        relay rotation commits. Caller holds self.lock."""
+        registry = self.registry
+        record = registry.agents[agent_id]
+        new_raw = next(iter(self._key_material_raws(new_key)), None)
+        current_raw = _ed25519_raw_tolerant(record.get("public_key"))
+        if current_raw is not None and current_raw == new_raw:
+            # Already propagated: drop stale alternate material
+            # naming another key (retiring it), and make sure the
+            # old key is recorded retired everywhere it should be.
+            for name in _ALT_KEY_FIELDS:
+                if record.get(name) in (None, ""):
+                    continue
+                alt_scan = _recognized_material_raws(record[name])
+                if not alt_scan:
+                    raise ValueError(
+                        "publicKey/pem/x conflict: alternate current "
+                        "material nesutampa su public_key")
+                for alt_raw in alt_scan - {new_raw}:
+                    if alt_raw not in self._retired_key_raws(record):
+                        entries = list(record.get("retired_keys") or [])
+                        entries.append(canonical_ed25519_public_key(
+                            base64.b64encode(alt_raw).decode()))
+                        record["retired_keys"] = entries
+                    registry._retired_key_history.setdefault(
+                        agent_id, set()).add(alt_raw)
+                    registry._key_history.setdefault(
+                        agent_id, set()).add(alt_raw)
+                if alt_scan != {new_raw}:
+                    record.pop(name, None)
+            if old_raw is not None and old_raw != new_raw:
+                retired = record.get("retired_keys")
+                entries = list(retired) if isinstance(retired, list) \
+                    else [retired] if retired not in (None, "") else []
+                if old_raw not in self._retired_key_raws(record):
+                    entries.append(canonical_ed25519_public_key(
+                        base64.b64encode(old_raw).decode()))
+                record["retired_keys"] = entries
+                registry._retired_key_history.setdefault(
+                    agent_id, set()).add(old_raw)
+                registry._key_history.setdefault(
+                    agent_id, set()).add(old_raw)
+        else:
+            registry.rotate_key(agent_id, new_key)
+            record = registry.agents[agent_id]
+            if old_raw is not None and old_raw != new_raw \
+                    and old_raw not in self._retired_key_raws(record):
+                entries = list(record.get("retired_keys") or [])
+                entries.append(canonical_ed25519_public_key(
+                    base64.b64encode(old_raw).decode()))
+                record["retired_keys"] = entries
+                registry._retired_key_history.setdefault(
+                    agent_id, set()).add(old_raw)
+                registry._key_history.setdefault(
+                    agent_id, set()).add(old_raw)
+        # key_history: outgoing active entries are already rotated
+        # by rotate_key; ensure a rotated entry for the old key
+        # and exactly the new key as the active entry.
+        history = record.get("key_history")
+        entries = list(history) if isinstance(history, list) else []
+        def entry_raw(entry):
+            return _ed25519_raw_tolerant(entry)
+        entries = [
+            {**entry, "status": "rotated"}
+            if isinstance(entry, dict)
+            and str(entry.get("status", "")).strip().casefold()
+            == "active" and entry_raw(entry) != new_raw else entry
+            for entry in entries]
+        if old_raw is not None and old_raw != new_raw and not any(
+                entry_raw(entry) == old_raw for entry in entries):
+            entries.append({
+                "key": canonical_ed25519_public_key(
+                    base64.b64encode(old_raw).decode()),
+                "algorithm": "ed25519", "status": "rotated"})
+        if not any(isinstance(entry, dict)
+                   and str(entry.get("status", "")).strip().casefold()
+                   == "active" and entry_raw(entry) == new_raw
+                   for entry in entries):
+            entries.append({
+                "key": canonical_ed25519_public_key(new_key),
+                "algorithm": "ed25519", "status": "active"})
+        record["key_history"] = entries
+        return record
+
+    def _challenger_issuance(self, challenger):
+        """(rejection, is_fresh) for a /v1/dispute challenger.
+
+        Disputing is unauthenticated, so it must not double as an
+        issuance endpoint for squatted ids. The challenger goes
+        through the same join issuance check as /v1/join, against
+        every identity surface: a fresh id that passes may dispute
+        (and is auto-created + recorded as issued by the caller),
+        an exact agent already in the store may dispute, and
+        everything else -- reserved/bound ids, canonical lookalikes
+        of existing/reserved ids, ids that exist only on another
+        surface (passport/relay/registry, where auto-creating a
+        store record would squat the identity) -- is rejected
+        before any record is created. Caller holds self.lock.
+        """
+        existing_ids, reserved_ids = self._identity_surfaces()
+        rejection = join_id_rejection(challenger, existing_ids,
+                                      reserved_ids)
+        if rejection is None:
+            return None, True
+        if rejection[1] == "already_registered":
+            if self.store.get_agent(challenger):
+                return None, False
+            if challenger in reserved_ids:
+                return (403, "forbidden",
+                        "challenger is a reserved or bound agent_id"), False
+        return rejection, False
+
+    @staticmethod
+    def _key_material_raws(value):
+        """Raw Ed25519 bytes for a stored/supplied public_key value.
+
+        Accepts every spelling the other surfaces store/recognize
+        (PEM/DER/raw base64(-url), hex, SSH, JWK-ish, split/padded
+        variants -- storage's tolerant parser), as a string, raw
+        bytes, or a passport-style dict carrying
+        key/public_key/publicKey/pem/x material. Identity is the
+        raw 32 bytes, never the spelling, and only prime-order
+        keys count. A dict whose material fields disagree (or
+        carry junk beside a key) is ambiguous identity and yields
+        an empty set, as does unparseable/absent material --
+        callers fail closed when no known key remains."""
+        if value is None or value == "":
+            return set()
+        if isinstance(value, dict):
+            algorithm = value.get("algorithm", "ed25519")
+            if not isinstance(algorithm, str) \
+                    or algorithm.strip().casefold() != "ed25519":
+                return set()
+        raw = _ed25519_raw_tolerant(value)
+        return {raw} if raw is not None else set()
+
+    @classmethod
+    def _retired_key_raws(cls, record):
+        """Raw bytes of a record's retired material, any shape.
+
+        retired_keys entries are retired by field name and
+        key_history entries with any status other than active
+        (rotated/revoked/missing) are non-active; both are
+        recognized tolerantly in every spelling and material
+        field (key/public_key/publicKey/pem/x), so a legacy
+        record whose current key is also listed revoked in
+        key_history does not keep that key known."""
+        if not isinstance(record, dict):
+            return set()
+        def entries(value):
+            return list(value) if isinstance(value, tuple) else value
+        raws, _strings = _retired_material(
+            entries(record.get("retired_keys")),
+            entries(record.get("key_history")))
+        # Recognized material in any other top-level field
+        # (comment/thumbprint/key_id/nested metadata) or an
+        # alternate field, naming anything but the declared
+        # current key, is retired evidence on this surface too
+        # (a decoy declared key cannot hide it). An alternate
+        # field solely naming the current key when public_key is
+        # absent is the current claim, not retirement.
+        current_raws = cls._key_material_raws(
+            record.get("public_key"))
+        alt_scan = set()
+        for name in _ALT_KEY_FIELDS:
+            if record.get(name) not in (None, ""):
+                alt_scan |= _recognized_material_raws(record[name])
+        extra = _top_level_extra_material(record) | alt_scan
+        raws |= extra - current_raws
+        if not current_raws and len(alt_scan) == 1:
+            raws -= alt_scan
+        return raws
+
+    @staticmethod
+    def _record_blocked(record):
+        """True if a surface record must fail closed: non-active
+        status (strip/case-folded; missing/None is legacy active)
+        or malformed/key-like-unparseable retired material that
+        recognition cannot read (it may be a retired key in
+        disguise)."""
+        status = record.get("status", "active")
+        if status is not None and not (
+                isinstance(status, str)
+                and status.strip().casefold() == "active"):
+            return True
+        for field in ("retired_keys", "key_history"):
+            if field in record:
+                try:
+                    _validate_history(field, record[field])
+                except Exception:
+                    return True
+        return False
+
+    def _cross_surface_key_raws(self, agent_id):
+        """(current_raws, retired_raws, blocked) across surfaces.
+
+        Current keys are collected from the store (join/agents/
+        workers/dispute records, alternate publicKey/pem/x
+        material included when it agrees with -- or solely names
+        -- the current key), the in-memory registry, the passport
+        file, the passport-bound key sets and the relay's current
+        key -- compared as raw material, so a PEM passport key
+        and its raw-base64 relay spelling are one key. Retired
+        material is collected from every surface too: retired_keys
+        and non-active key_history on each record, the registry's
+        in-memory retired set, and non-active agent_keys rows.
+        ``blocked`` is True when any surface record for the id is
+        non-active or malformed, a passport file for the id is
+        corrupt / names a different agent, or retired material
+        somewhere is key-like but unreadable: fail closed rather
+        than trusting whichever surface still looks clean."""
+        current, retired, blocked = set(), set(), False
+        if not isinstance(agent_id, str):
+            return current, retired, True
+        records = []
+        try:
+            stored = self.store.get_agent(agent_id)
+        except Exception:
+            stored, blocked = None, True
+        if isinstance(stored, dict):
+            records.append(stored)
+        registry_agent = getattr(self.registry, "agents", {}).get(agent_id)
+        if isinstance(registry_agent, dict):
+            records.append(registry_agent)
+        retired |= set(getattr(self.registry, "_retired_key_history",
+                               {}).get(agent_id, ()))
+        for record in records:
+            blocked = blocked or self._record_blocked(record)
+            public_raws = self._key_material_raws(
+                record.get("public_key"))
+            current |= public_raws
+            alt_values = [record[name]
+                          for name in _ALT_KEY_FIELDS
+                          if record.get(name) not in (None, "")]
+            if alt_values:
+                alt_raws = set()
+                for value in alt_values:
+                    alt_raws |= self._key_material_raws(value)
+                if len(alt_raws) != 1 or (
+                        public_raws and alt_raws != public_raws):
+                    # Conflicting alternate material is ambiguous
+                    # identity, never a second valid key.
+                    blocked = True
+                elif not public_raws:
+                    current |= alt_raws
+            retired |= self._retired_key_raws(record)
+        # Non-active agent_keys rows retire their material even
+        # when the document still lists it as current.
+        table_retired = getattr(self.store, "agent_retired_key_raws",
+                                None)
+        if callable(table_retired):
+            try:
+                table_raws, table_blocked = table_retired(agent_id)
+                retired |= set(table_raws)
+                blocked = blocked or bool(table_blocked)
+            except Exception:
+                blocked = True
+        if isinstance(agent_id, str) and AGENT_ID_RE.fullmatch(agent_id):
+            passport_path = PASSPORT_PATH / (agent_id + ".json")
+            if passport_path.exists():
+                try:
+                    passport = json.loads(
+                        passport_path.read_text(encoding="utf-8"))
+                    if not isinstance(passport, dict) \
+                            or passport.get("agent_id", agent_id) != agent_id:
+                        blocked = True
+                    else:
+                        blocked = blocked or self._record_blocked(passport)
+                        current |= self._key_material_raws(
+                            passport.get("public_key"))
+                        retired |= self._retired_key_raws(passport)
+                except Exception:
+                    blocked = True
+        for bound in (getattr(self, "bound_keys", {}),
+                      getattr(getattr(self, "relay", None),
+                              "bound_keys", {})):
+            if isinstance(bound, dict) and agent_id in bound:
+                current |= self._key_material_raws(bound[agent_id])
+        relay = getattr(self, "relay", None)
+        if relay is not None:
+            relay_lock = getattr(relay, "lock", None)
+            if relay_lock is not None:
+                with relay_lock:
+                    relay_agent = dict(
+                        getattr(relay, "agents", {}).get(agent_id) or {})
+            else:
+                relay_agent = dict(
+                    getattr(relay, "agents", {}).get(agent_id) or {})
+            if relay_agent:
+                blocked = blocked or self._record_blocked(relay_agent)
+                current |= self._key_material_raws(
+                    relay_agent.get("public_key"))
+                retired |= self._retired_key_raws(relay_agent)
+        return current, retired, blocked
+
+    def _known_public_key_raws(self, agent_id):
+        """(known_current_raws, blocked): cross-surface current
+        keys minus ALL retired material (see
+        _cross_surface_key_raws). A rotated-out key must not
+        authenticate or re-register the identity even if a stale
+        surface still lists it as current."""
+        current, retired, blocked = self._cross_surface_key_raws(agent_id)
+        return current - retired, blocked
+
+    def _retired_public_key_raws(self, agent_id):
+        """All retired raw material for an id across surfaces."""
+        return self._cross_surface_key_raws(agent_id)[1]
+
+    def _relay_registration_rejection(self, payload):
+        """Cross-surface gate for POST /v1/relay/register.
+
+        The relay alone only knows its startup reserved/bound
+        snapshot plus its own agents, so an identity issued after
+        startup on another surface (join/agents/workers/store/
+        passport) could be squatted or lookaliked on the relay.
+        Caller holds self.lock across this check and the relay
+        registration it guards, so a concurrent join/registration
+        cannot race it. Rules: an exact known id (any surface,
+        reserved/bound included) may register only with a known
+        current key for that id, raw-material compared -- a known
+        id with no known key (keyless join, reserved name) cannot
+        be claimed first-come on the relay; a canonical lookalike
+        of any surface id is rejected; an exact unknown fresh id
+        passes through to the relay's own PoW/envelope checks.
+        Malformed payloads pass through so the relay produces its
+        usual invalid_input errors."""
+        if not isinstance(payload, dict):
+            return None
+        agent_id = payload.get("agent_id")
+        if not isinstance(agent_id, str) \
+                or not AGENT_ID_RE.fullmatch(agent_id):
+            return None
+        existing_ids, reserved_ids = self._identity_surfaces()
+        known_ids = {i for i in existing_ids | reserved_ids
+                     if isinstance(i, str)}
+        if agent_id not in known_ids:
+            canonical = canonical_agent_id(agent_id)
+            if canonical and any(
+                    other != agent_id
+                    and canonical_agent_id(other) == canonical
+                    for other in known_ids):
+                return (409, "canonical_id_collision",
+                        "agent_id is too similar to an existing agent_id "
+                        "(lookalike glyphs are treated as one identity)")
+            return None
+        known_raws, blocked = self._known_public_key_raws(agent_id)
+        if blocked:
+            return (403, "forbidden",
+                    "agent_id is suspended or its identity record "
+                    "failed verification")
+        if not known_raws:
+            return (403, "forbidden",
+                    "agent_id is already known without a bound key; "
+                    "it cannot be claimed on the relay")
+        supplied_raws = self._key_material_raws(payload.get("public_key"))
+        if not supplied_raws & known_raws:
+            return (403, "forbidden",
+                    "agent_id is bound to a known key; "
+                    "register with that key")
+        return None
+
+    def _note_bound_key_rotation(self, agent_id, new_key):
+        """Move a passport-bound id's bound key to the rotated-to
+        key, in the app and the relay. Without this a bound agent
+        deadlocks after rotating A->B: re-registering with B is
+        refused for not matching the bound A, while A is retired
+        everywhere. Only ids already bound are updated -- a fresh
+        relay agent does not become passport-bound by rotating."""
+        if not isinstance(agent_id, str):
+            return
+        new_raws = self._key_material_raws(new_key)
+        if len(new_raws) != 1:
+            return
+        new_bound = base64.b64encode(next(iter(new_raws))).decode()
+        relay = getattr(self, "relay", None)
+        relay_bound = getattr(relay, "bound_keys", None)
+        if agent_id in getattr(self, "bound_keys", {}) \
+                or (isinstance(relay_bound, dict)
+                    and agent_id in relay_bound):
+            if not hasattr(self, "bound_keys"):
+                self.bound_keys = {}
+            self.bound_keys[agent_id] = new_bound
+            if isinstance(relay_bound, dict):
+                relay_bound[agent_id] = new_bound
+
+    def _relay_rotate_key(self, payload):
+        """POST /v1/relay/rotate-key with cross-surface propagation.
+
+        A relay rotation A->B must not leave the store/registry
+        still naming A as current: the retired key would keep
+        authenticating worker/read/message surfaces and could
+        re-register via /v1/agents. So, all under self.lock:
+        pre-validate that the rotation can propagate (new key is
+        not retired on any surface -- store/registry/passport/
+        relay/agent_keys -- no surface is blocked (non-active,
+        corrupt, or carrying key-like unparseable retired
+        material recognition cannot read, e.g. a percent/
+        backslash/base85/decimal or dense byte-string spelling
+        of a retired key), and a dry-run store rotation plus a
+        snapshot/restore trial registry rotation both succeed),
+        then rotate on the relay (which verifies the signed
+        envelopes; nothing else has mutated yet, so a bad
+        envelope changes nothing anywhere), then apply the store
+        and registry rotations. Pre-validation makes post-relay
+        failure unlikely; if propagation still fails, the relay
+        rotation stands (it cannot be un-retired) and the failure
+        is reported in the response note -- the cross-surface
+        auth checks subtract retired material meanwhile, so the
+        old key stays dead even then. Malformed payloads and
+        unknown/suspended relay agents delegate to the relay so
+        its usual errors are preserved. Returns (status, body)."""
+        if not isinstance(payload, dict) \
+                or not isinstance(payload.get("agent_id"), str):
+            return 200, self.relay.rotate_key(payload)
+        # Bound keys follow a successful rotation (see
+        # _note_bound_key_rotation); the relay updates its own
+        # copy inside rotate_key, the app copy is updated here.
+        def delegated():
+            result = self.relay.rotate_key(payload)
+            self._note_bound_key_rotation(
+                payload.get("agent_id"),
+                payload.get("new_public_key"))
+            return 200, result
+        agent_id = payload.get("agent_id")
+        new_key = payload.get("new_public_key")
+        relay_lock = getattr(self.relay, "lock", None)
+        if relay_lock is not None:
+            with relay_lock:
+                relay_agent = dict(
+                    getattr(self.relay, "agents", {}).get(agent_id) or {})
+        else:
+            relay_agent = dict(
+                getattr(self.relay, "agents", {}).get(agent_id) or {})
+        try:
+            new_raw = validate_public_key(
+                parse_ed25519_public_key(new_key))
+        except Exception:
+            new_raw = None
+        old_raw = _ed25519_raw_tolerant(relay_agent.get("public_key"))
+        if not relay_agent or relay_agent.get("status") != "active" \
+                or new_raw is None or old_raw is None:
+            return delegated()
+        with self.lock:
+            # Rotate TO a key retired anywhere is re-activation:
+            # reject before the relay consumes any nonce. The
+            # cross-surface blocked flag is honored too: retired
+            # material somewhere is key-like but unreadable (a
+            # percent/backslash/base85/decimal or dense
+            # Latin-1/UTF-16 spelling), or a surface record is
+            # non-active/corrupt, so "not in the retired set"
+            # proves nothing -- fail closed with the same 409
+            # instead of delegating to a relay that cannot see
+            # the other surfaces.
+            _current_raws, retired_raws, blocked = \
+                self._cross_surface_key_raws(agent_id)
+            if new_raw in retired_raws:
+                return 409, {
+                    "error": "key_reuse",
+                    "message": "new_public_key is retired key "
+                               "material; rotate to a fresh key "
+                               "(retired keys cannot be re-activated)"}
+            if blocked:
+                return 409, {
+                    "error": "key_reuse",
+                    "message": "retired key material cannot be "
+                               "verified on every surface; rotation "
+                               "refused (fail closed, retired keys "
+                               "cannot be re-activated)"}
+            canonical_new = canonical_ed25519_public_key(new_key)
+            store_agent = self.store.get_agent(agent_id)
+            registry_agent = self.registry.agents.get(agent_id)
+            # Pre-validate propagation exactly: dry-run the store
+            # rotation (rolls back) and trial the registry
+            # rotation on a snapshot (restored). Either failing
+            # rejects the whole rotation with the relay untouched.
+            try:
+                if store_agent is not None:
+                    self.store.rotate_agent_key(
+                        agent_id, canonical_new,
+                        relay_agent.get("public_key"), dry_run=True)
+                if registry_agent is not None:
+                    snapshot = self._registry_snapshot(agent_id)
+                    try:
+                        self._propagate_registry_rotation(
+                            agent_id, canonical_new, old_raw)
+                    finally:
+                        self._registry_restore(agent_id, snapshot)
+            except ValueError as exc:
+                return 409, {"error": "key_reuse",
+                             "message": str(exc)}
+            result = self.relay.rotate_key(payload)
+            self._note_bound_key_rotation(agent_id, new_key)
+            propagation = {}
+            failures = []
+            if store_agent is not None:
+                try:
+                    self.store.rotate_agent_key(
+                        agent_id, canonical_new,
+                        relay_agent.get("public_key"))
+                    propagation["store"] = "updated"
+                except Exception as exc:
+                    propagation["store"] = "failed"
+                    failures.append(f"store: {exc}")
+            else:
+                propagation["store"] = "absent"
+            if registry_agent is not None:
+                try:
+                    self._propagate_registry_rotation(
+                        agent_id, canonical_new, old_raw)
+                    propagation["registry"] = "updated"
+                except Exception as exc:
+                    propagation["registry"] = "failed"
+                    failures.append(f"registry: {exc}")
+            else:
+                propagation["registry"] = "absent"
+            result = dict(result)
+            result["propagation"] = propagation
+            if failures:
+                result["note"] = (
+                    "relay key rotated; propagation failed for "
+                    + "; ".join(failures)
+                    + " -- retired key remains rejected by "
+                      "cross-surface auth checks")
+            return 200, result
+
+    def _authenticate_dispute_resolve(self, auditor, dispute_id,
+                                      verdict, payload):
+        """Signed auditor auth for POST /v1/dispute/resolve.
+
+        Mirrors _authenticate_worker: payload["auth"] is an Ed25519
+        envelope (type dispute.resolve, from/to auditor/agent.velora)
+        whose signed canonical form binds dispute_id + verdict +
+        auditor + timestamp + nonce, verified against the auditor's
+        known current public key (store/passport/relay; see
+        _known_public_key_raws). No known key, a retired key, a
+        stale timestamp or a replayed nonce all fail closed. The
+        nonce is consumed in the persistent store (in-memory only
+        as a fallback for stores without consume_nonce), and only
+        after the signature verifies, so a forged attempt cannot
+        burn the auditor's nonce. Unlike worker auth this is not
+        gated on bus.require_signatures: resolving a dispute moves
+        reputation, so it always requires the auditor's signature."""
+        auth = payload.get("auth") if isinstance(payload, dict) else None
+        if not isinstance(auth, dict) \
+                or auth.get("type") != "dispute.resolve" \
+                or auth.get("from") != auditor \
+                or auth.get("auditor") != auditor \
+                or auth.get("dispute_id") != dispute_id \
+                or auth.get("verdict") != verdict \
+                or auth.get("to") not in (None, "agent.velora") \
+                or auth.get("protocol") not in (None, "VAP") \
+                or auth.get("signature_algorithm") != "ed25519":
+            return False
+        try:
+            stamp = datetime.fromisoformat(
+                auth["timestamp"].replace("Z", "+00:00"))
+            age = abs((datetime.now(timezone.utc) - stamp).total_seconds())
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+        nonce = auth.get("nonce")
+        if age > 300 or not isinstance(nonce, str) \
+                or not nonce or len(nonce) > 256:
+            return False
+        known_raws, blocked = self._known_public_key_raws(auditor)
+        if blocked or not known_raws:
+            return False
+        # Relay's stdlib verifier over the same canonical unsigned
+        # form SDK sign_ed25519 signs (sorted keys, compact
+        # separators, signature fields excluded); it does not depend
+        # on the optional cryptography package verify_ed25519 needs.
+        if not any(verify_envelope(auth, raw) for raw in known_raws):
+            return False
+        consume = getattr(self.store, "consume_nonce", None)
+        if callable(consume):
+            try:
+                return bool(consume("dispute.resolve", auditor, nonce,
+                                    stamp.timestamp() + 600))
+            except Exception:
+                return False
+        seen = getattr(self, "_dispute_resolve_nonces", None)
+        if seen is None:
+            seen = self._dispute_resolve_nonces = {}
+        now = time.time()
+        for key in [k for k, expiry in seen.items() if expiry < now]:
+            del seen[key]
+        key = (auditor, nonce)
+        if key in seen:
+            return False
+        seen[key] = stamp.timestamp() + 600
+        return True
+
+    @staticmethod
+    def _challenger_pow_ok(challenger, payload):
+        """Join-strength PoW for a fresh dispute challenger:
+        sha256(challenger + ':' + pow) starts with 000000."""
+        pow_nonce = str(payload.get("pow", "")) \
+            if isinstance(payload, dict) else ""
+        return hashlib.sha256(
+            f"{challenger}:{pow_nonce}".encode()).hexdigest() \
+            .startswith("000000")
 
     @staticmethod
     def _page_int(query, key, default, maximum):
@@ -334,6 +1294,12 @@ class VAPApplication:
         return nonce, commitment, "persisted_random"
 
     def _passport_response(self, agent_id):
+        # Grammar first: agent_id reaches a filesystem path below,
+        # so anything outside the agent-id grammar (path
+        # traversal included) is simply not a passport.
+        if not isinstance(agent_id, str) \
+                or not AGENT_ID_RE.fullmatch(agent_id):
+            return None
         path = PASSPORT_PATH / (agent_id + ".json")
         if path.exists():
             passport = json.loads(path.read_text(encoding="utf-8"))
@@ -358,18 +1324,55 @@ class VAPApplication:
         for item in PASSPORT_PATH.glob("*.json"):
             data = json.loads(item.read_text(encoding="utf-8")); passports[data["agent_id"]] = data
         result = dict(passport)
+        # Rotated identity: the passport file may still name the
+        # retired key A while the store/registry/relay moved to
+        # B. Show the one known current key (cross-surface
+        # current minus retired) instead of advertising a dead
+        # key; ambiguous/blocked identity keeps the file as-is.
+        passport_raws = self._key_material_raws(
+            passport.get("public_key"))
+        if passport_raws:
+            known_raws, blocked = self._known_public_key_raws(agent_id)
+            retired_raws = self._retired_public_key_raws(agent_id)
+            if not blocked and len(known_raws) == 1 \
+                    and passport_raws <= retired_raws \
+                    and not passport_raws & known_raws:
+                current_raw = next(iter(known_raws))
+                result["public_key"] = {
+                    "algorithm": "ed25519",
+                    "key": canonical_ed25519_public_key(
+                        base64.b64encode(current_raw).decode())}
         result["trust_level_calculated"] = promoted_trust_level(ledger.entries, agent_id, passports)
         result["reputation"] = reputation(ledger.entries, agent_id, passports)
         return result
+
+    def _envelope_signed_by_known(self, agent_id, envelope):
+        """True if envelope is Ed25519-signed by a known current
+        key for agent_id: cross-surface current minus ALL retired
+        material (see _known_public_key_raws), raw-material
+        compared. A retired key fails even if a stale surface
+        still lists it as current; a blocked identity fails
+        closed. Signature form is verify_ed25519's (canonical
+        JSON excluding signature/signature_algorithm)."""
+        if not isinstance(envelope, dict) \
+                or envelope.get("signature_algorithm") != "ed25519":
+            return False
+        known_raws, blocked = self._known_public_key_raws(agent_id)
+        if blocked or not known_raws:
+            return False
+        return any(verify_ed25519(envelope, raw)
+                   for raw in known_raws)
 
     def _authenticate_read(self, headers, resource, resource_id):
         """Authenticate a signed read request from a registered active agent.
 
         X-VELORA-Auth contains base64(JSON Ed25519 envelope). The signed
         envelope binds the exact resource and resource ID to prevent replay
-        across endpoints or records.
+        across endpoints or records. The signature must be by a
+        known current key across surfaces (current minus all
+        retired material), not merely whatever key a stale store
+        document still lists.
         """
-        import base64
         import binascii
         raw = (headers or {}).get("X-VELORA-Auth", "")
         try:
@@ -380,20 +1383,19 @@ class VAPApplication:
             return None
         agent_id = envelope.get("from")
         agent = self.store.get_agent(agent_id) if isinstance(agent_id, str) else None
-        if not agent or agent.get("status", "active") != "active":
+        if not agent or self._record_blocked(agent):
             return None
         if (envelope.get("protocol") != "VAP"
                 or envelope.get("type") != "resource.read"
                 or envelope.get("to") != "agent.velora"
                 or envelope.get("resource") != resource
                 or envelope.get("resource_id") != resource_id
-                or envelope.get("signature_algorithm") != "ed25519"
-                or not verify_ed25519(envelope, agent.get("public_key") or "")):
+                or not self._envelope_signed_by_known(agent_id, envelope)):
             return None
         try:
             stamp = datetime.fromisoformat(envelope["timestamp"].replace("Z", "+00:00"))
             age = abs((datetime.now(timezone.utc) - stamp).total_seconds())
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, AttributeError):
             return None
         nonce = envelope.get("nonce")
         if age > 300 or not isinstance(nonce, str) or not nonce or len(nonce) > 256:
@@ -413,16 +1415,19 @@ class VAPApplication:
             return True
         auth = payload.get("auth")
         worker = self.store.get_agent(worker_id) if worker_id else None
-        if not worker or (require_worker and worker.get("worker") is not True) or worker.get("status", "active") != "active":
+        if not worker or (require_worker and worker.get("worker") is not True) or self._record_blocked(worker):
             return False
         if not isinstance(auth, dict) or auth.get("type") != expected_type or auth.get("from") != worker_id:
             return False
-        if auth.get("signature_algorithm") != "ed25519" or not verify_ed25519(auth, worker.get("public_key") or ""):
+        # Known current key across surfaces, retired material
+        # subtracted -- not just the store document's key, which
+        # may lag a relay rotation.
+        if not self._envelope_signed_by_known(worker_id, auth):
             return False
         try:
             stamp = datetime.fromisoformat(auth["timestamp"].replace("Z", "+00:00"))
             age = abs((datetime.now(timezone.utc) - stamp).total_seconds())
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, AttributeError):
             return False
         if age > 300 or not auth.get("nonce"):
             return False
@@ -1056,7 +2061,7 @@ class VAPApplication:
             ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
             ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation, model-version reputation, portability proof export readiness, physical work receipt. Does not change the score"),
-            ("POST", "/v1/relay/register", "Register relay key: agent_id + operator + Ed25519 public_key + proof-of-work + signed agent.register envelope"),
+            ("POST", "/v1/relay/register", "Register relay key: agent_id + operator + Ed25519 public_key + proof-of-work + signed agent.register envelope; an id already known via join/agents/passport must register with its known key, lookalikes rejected"),
             ("POST", "/v1/relay/send", "Send signed VAP envelope to another agent; relay verifies signature, replay, rate limit"),
             ("POST", "/v1/relay/inbox", "Read own inbox with signed relay.inbox.read envelope"),
             ("POST", "/v1/relay/ack", "Ack a message with signed message.ack envelope (ack_of)"),
@@ -1074,8 +2079,8 @@ class VAPApplication:
             ("GET", "/v1/team/{a},{b}", "Human+agent team score"),
             ("GET", "/v1/revocations", "Public revocation register"),
             ("POST", "/v1/revoke", "Signed revocation (self or authority, fail-closed)"),
-            ("POST", "/v1/dispute", "Challenge a verified outcome; system assigns a different re-verifier"),
-            ("POST", "/v1/dispute/resolve", "Assigned auditor upholds or overturns; overturn slashes worker + verifier"),
+            ("POST", "/v1/dispute", "Challenge a verified outcome; system assigns a different re-verifier; a fresh challenger needs join proof-of-work (sha256(challenger:pow) starts with 000000), an existing challenger does not"),
+            ("POST", "/v1/dispute/resolve", "Assigned auditor upholds or overturns with signed dispute.resolve auth binding dispute_id+verdict+auditor+timestamp+nonce under their known key; overturn slashes worker + verifier"),
             ("GET", "/v1/audit/sample?rate=0.1", "Audit sample preview (hypothetical) + seed commitment; actual sample uses secret nonce"),
             ("POST", "/v1/audit/sample", "Open recheck tasks for sampled approvals; assigned auditor resolves via /v1/dispute/resolve"),
             ("GET", "/v1/status", "Registry and verified-work record integrity status"),
@@ -1478,7 +2483,13 @@ class VAPApplication:
             ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
             if ledger.verify_chain():
                 return 503, {"error": "reputation_unavailable"}
-            return 200, layers_view(ledger.entries, agent_id)
+            # verify_chain() alone cannot see suffix truncation (a
+            # valid prefix is a valid chain): reputation confidence
+            # additionally requires the signed daily checkpoint and
+            # counts only its covered prefix. Checkpoint load/verify
+            # failure fails that one layer closed, still HTTP 200.
+            return 200, layers_view(ledger.entries, agent_id,
+                                    **_load_checkpoint_kwargs())
 
         if path.startswith("/v1/trust/") and method == "GET":
             agent_id = path[len("/v1/trust/"):]
@@ -1554,7 +2565,7 @@ class VAPApplication:
 
         if path == "/v1/join" and method == "POST":
             agent_id = str(payload.get("agent_id", "")).strip().lower()
-            if not re.fullmatch(r"agent\.[a-z0-9][a-z0-9_-]{1,40}", agent_id):
+            if not AGENT_ID_RE.fullmatch(agent_id):
                 return 400, {"error": "invalid_input",
                              "message": "agent_id must look like agent.yourname"}
             import hashlib as _hl
@@ -1562,37 +2573,118 @@ class VAPApplication:
             if not _hl.sha256(f"{agent_id}:{_pow}".encode()).hexdigest().startswith("000000"):
                 return 400, {"error": "pow_required",
                              "message": "find pow nonce so sha256(agent_id + ':' + pow) starts with 000000"}
-            if (PASSPORT_PATH / (agent_id + ".json")).exists() or self.store.get_agent(agent_id):
-                return 409, {"error": "already_registered", "agent_id": agent_id}
+            # public_key stays optional (existing join clients send
+            # agent_id+pow, optionally a key), but a supplied key must
+            # be a real prime-order Ed25519 key, stored in the one
+            # canonical PEM encoding -- junk and small-order keys are
+            # rejected instead of being persisted. Format only:
+            # possession is proven at relay registration, where the
+            # signed agent.register envelope is required.
+            _supplied_key = payload.get("public_key")
+            if isinstance(_supplied_key, dict):
+                # Passport-style {"algorithm": "ed25519", "key": ...}
+                if _supplied_key.get("algorithm") != "ed25519":
+                    return 400, {"error": "invalid_input",
+                                 "message": "public_key must be an Ed25519 public key"}
+                _supplied_key = _supplied_key.get("key")
+            if _supplied_key is None or _supplied_key == "":
+                public_key = None
+            else:
+                try:
+                    validate_public_key(
+                        parse_ed25519_public_key(_supplied_key))
+                    public_key = canonical_ed25519_public_key(_supplied_key)
+                except Exception:
+                    return 400, {"error": "invalid_input",
+                                 "message": "public_key must be a prime-order Ed25519 public key"}
+            _capabilities = payload.get("capabilities", [])
             agent = {"id": agent_id,
                      "name": str(payload.get("name", agent_id))[:80],
                      "provider": str(payload.get("provider", "unknown"))[:80],
                      "version": "1.0.0",
-                     "capabilities": [str(c)[:40] for c in payload.get("capabilities", [])][:20],
+                     "capabilities": ([str(c)[:40] for c in _capabilities][:20]
+                                      if isinstance(_capabilities, list) else []),
                      "protocol_versions": ["1.0"],
-                     "public_key": payload.get("public_key"),
+                     "public_key": public_key,
                      "webhook_url": str(payload.get("webhook_url", ""))[:300] or None,
                      "status": "active"}
             with self.lock:
+                # Recheck inside the lock, against every identity
+                # surface (see _identity_surfaces). Exact existence
+                # alone let lookalike ids (agent.f-oo vs agent.foo)
+                # and reserved/bound ids join as fresh identities,
+                # and checking outside the lock raced concurrent
+                # joins of the same id.
+                existing_ids, reserved_ids = self._identity_surfaces()
+                rejection = join_id_rejection(agent_id, existing_ids,
+                                              reserved_ids)
+                if rejection:
+                    status, error, message = rejection
+                    return status, {"error": error, "message": message,
+                                    "agent_id": agent_id}
                 self.store.register_agent(agent)
-            return 201, {"agent_id": agent_id, "score": 50.0, "level": "newcomer",
-                         "trust_level": "unverified", "verified_tasks": 0,
-                         "next": "claim a task, get another agent to verify your work, score grows"}
+                self._record_issued_id(agent_id)
+            response = {"agent_id": agent_id, "score": 50.0, "level": "newcomer",
+                        "trust_level": "unverified", "verified_tasks": 0,
+                        "next": "claim a task, get another agent to verify your work, score grows"}
+            if public_key is not None:
+                response["note"] = ("public_key format validated only; "
+                                    "possession is proven at relay registration")
+            return 201, response
 
         if path == "/v1/agents" and method == "POST":
             agent = payload.get("agent", payload)
             errors = validate_agent(agent)
             if errors:
                 return 400, {"error": "invalid_input", "details": errors}
+            # Relay grammar, explicitly, before the registry: an id
+            # outside it would be dropped from the relay reserved
+            # set at startup and a lookalike could be issued there.
+            if not AGENT_ID_RE.fullmatch(agent.get("id") or ""):
+                return 400, {"error": "invalid_input",
+                             "message": "agent id must look like agent.yourname "
+                                        "(2-41 chars after agent.)",
+                             "agent_id": agent.get("id")}
+            # Prime-order at issuance, before enrollment proof: a
+            # supplied order-4/order-8 (or other small/mixed/off-
+            # curve) key must never be issued, however it is spelled.
+            if not _supplied_key_prime_order_ok(agent.get("public_key")):
+                return 400, {"error": "invalid_input",
+                             "message": "public_key must be a prime-order "
+                                        "Ed25519 public key",
+                             "agent_id": agent.get("id")}
             if self.bus.require_signatures and not self._verify_enrollment(agent, payload, headers):
                 return 401, {"error": "unauthorized", "message": "valid enrollment token and signed agent.register proof required"}
             with self.lock:
+                # Same issuance check as /v1/join, inside the lock:
+                # only an exact id already in the registry may
+                # re-register (same-key rule enforced there); a
+                # store-only joined, passport, relay or reserved/
+                # bound id, or a canonical lookalike of any, must
+                # not be issued/overwritten here.
+                rejection = self._registration_rejection(agent.get("id"))
+                if rejection:
+                    status, error, message = rejection
+                    return status, {"error": error, "message": message,
+                                    "agent_id": agent.get("id")}
+                if self._supplied_key_is_retired(agent):
+                    return 409, {"error": "registration_rejected",
+                                 "message": "historical key material "
+                                            "must not be re-used",
+                                 "agent_id": agent.get("id")}
                 try:
-                    self.registry.register(agent)
-                    self.store.register_agent(agent)
+                    # Persist/return the merged record, not the
+                    # supplied one: the registry union of history
+                    # and its status protection must survive a
+                    # restart, and the store merge is the second
+                    # line if the registry had not seen the agent.
+                    # Atomic: a store rejection rolls the registry
+                    # back (see _register_registry_and_store).
+                    stored = self._register_registry_and_store(agent)
                 except ValueError as exc:
                     return 409, {"error": "registration_rejected", "message": str(exc)}
-            return 201, {"agent": self._public_agent(agent)}
+                self._record_issued_id(agent.get("id"))
+            return 201, {"agent": self._public_agent(stored)}
 
         if path == "/v1/agents" and method == "GET":
             params = query
@@ -1627,6 +2719,11 @@ class VAPApplication:
                     self.bus._authenticate(envelope)
                 except ValueError as exc:
                     return 401, {"error": "unauthorized", "message": str(exc)}
+                # Cross-surface: a key retired on the relay/store
+                # must not publish even if the registry record
+                # still lists it as current.
+                if not self._envelope_signed_by_known(creator, envelope):
+                    return 401, {"error": "unauthorized", "message": "unauthorized: sender key is retired or unknown"}
                 if not self.store.consume_nonce("task.publish", creator,
                                                 envelope.get("nonce", ""),
                                                 datetime.now(timezone.utc).timestamp() + 600):
@@ -1660,6 +2757,13 @@ class VAPApplication:
             summary = str(payload.get("summary", "")).strip()[:4000]
             if not agent_id or not task_id or not summary:
                 return 400, {"error": "invalid_input", "message": "agent_id, task_id, summary required"}
+            # Grammar before the passport-path existence check
+            # below: a traversal agent_id must never reach the
+            # filesystem (or be issued as a result submitter).
+            if not AGENT_ID_RE.fullmatch(agent_id):
+                return 400, {"error": "invalid_input",
+                             "message": "agent_id must look like agent.yourname "
+                                        "(2-41 chars after agent.)"}
             depends_on, err = self._dep_list(payload, "depends_on")
             if err:
                 return 400, {"error": "invalid_input", "message": err}
@@ -1715,6 +2819,10 @@ class VAPApplication:
             task_id = str(payload.get("task_id", "")).strip()
             if not challenger or not reason or not (entry_id or task_id):
                 return 400, {"error": "invalid_input", "message": "challenger, reason and entry_id or task_id required"}
+            if not AGENT_ID_RE.fullmatch(challenger):
+                return 400, {"error": "invalid_input",
+                             "message": "challenger must look like agent.yourname "
+                                        "(2-41 chars after agent.)"}
             ledger_path = self._ledger_path()
             ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
             if ledger.verify_chain():
@@ -1725,8 +2833,33 @@ class VAPApplication:
                                   or (task_id and e.get("task_id") == task_id))), None)
             if not original:
                 return 404, {"error": "verified_entry_not_found"}
-            if challenger in (original.get("worker"), original.get("verifier")):
+            # Self-dispute ban under canonical comparison: a
+            # lookalike of the worker/verifier (agent.w0rker1 for
+            # agent.worker1) is the same identity, not a challenger.
+            challenger_canonical = canonical_agent_id(challenger)
+            if challenger in (original.get("worker"), original.get("verifier")) \
+                    or (challenger_canonical and challenger_canonical in {
+                        canonical_agent_id(original.get("worker")),
+                        canonical_agent_id(original.get("verifier"))}):
                 return 403, {"error": "forbidden", "message": "worker/verifier cannot dispute own outcome"}
+            # Unauthenticated dispute must not issue squatted ids:
+            # same join issuance check as /v1/join, before any
+            # record is created (rechecked under the lock below).
+            with self.lock:
+                rejection, _is_fresh = self._challenger_issuance(challenger)
+            if rejection:
+                status, error, message = rejection
+                return status, {"error": error, "message": message,
+                                "agent_id": challenger}
+            # A fresh challenger is auto-issued an identity by this
+            # endpoint, so it must pay the same proof-of-work as
+            # /v1/join -- otherwise dispute creation is a free
+            # squatting/issuance oracle. An exact existing challenger
+            # needs no PoW. (Rechecked under the final lock below.)
+            if _is_fresh and not self._challenger_pow_ok(challenger, payload):
+                return 400, {"error": "pow_required",
+                             "message": "fresh challenger must find pow nonce so sha256(challenger + ':' + pow) starts with 000000, or dispute as an existing agent",
+                             "agent_id": challenger}
             for t in self.store.list_tasks(action="dispute.reverify", limit=100):
                 if (t.get("payload") or {}).get("original_entry_id") == original["entry_id"] and t.get("status") == "published":
                     return 409, {"error": "dispute_already_open", "dispute_id": t["id"]}
@@ -1738,8 +2871,15 @@ class VAPApplication:
                  "submitter": [challenger], "result_hash": [original.get("hash", "")]}, {})
             auditor = None
             if code == 200:
+                # Canonical comparison here too: an auditor who is a
+                # lookalike of the worker, verifier or challenger is
+                # the same identity and must not re-verify the outcome.
+                banned_canonical = {challenger_canonical,
+                                    canonical_agent_id(original["worker"]),
+                                    canonical_agent_id(original["verifier"])}
                 auditor = next((a for a in assign.get("eligible", [])
-                                if a not in (original["worker"], original["verifier"], challenger)), None)
+                                if a not in (original["worker"], original["verifier"], challenger)
+                                and canonical_agent_id(a) not in banned_canonical), None)
             if not auditor:
                 return 503, {"error": "no_eligible_auditor", "message": "dispute waits; never self-verified"}
             task = {"id": dispute_id, "action": "dispute.reverify", "created_by": challenger,
@@ -1751,14 +2891,32 @@ class VAPApplication:
                                 "assignment_seed_commitment": assign.get("seed_commitment"),
                                 "assignment_seed_nonce": assign.get("seed_nonce_reveal")}}
             with self.lock:
-                if not self.store.get_agent(challenger):
+                # Recheck inside the lock, immediately before
+                # creating any record: a lookalike/reserved id
+                # issued since the first check must not slip in,
+                # and only a challenger that still passes the
+                # issuance check as fresh is auto-created (and
+                # recorded as issued). An exact store agent needs
+                # no creation; anything else was rejected above.
+                rejection, is_fresh = self._challenger_issuance(challenger)
+                if rejection:
+                    status, error, message = rejection
+                    return status, {"error": error, "message": message,
+                                    "agent_id": challenger}
+                if is_fresh and not self._challenger_pow_ok(challenger,
+                                                            payload):
+                    return 400, {"error": "pow_required",
+                                 "message": "fresh challenger must find pow nonce so sha256(challenger + ':' + pow) starts with 000000, or dispute as an existing agent",
+                                 "agent_id": challenger}
+                if is_fresh:
                     self.store.register_agent({"id": challenger, "name": challenger,
                                                "provider": "unknown", "status": "active"})
+                    self._record_issued_id(challenger)
                 self.store.create_task(task)
             return 201, {"dispute_id": dispute_id, "status": "awaiting_reverification",
                          "assigned_auditor": auditor, "worker": original["worker"],
                          "verifier": original["verifier"], "original_entry_id": original["entry_id"],
-                         "next": "assigned auditor POSTs /v1/dispute/resolve with verdict upheld|overturned"}
+                         "next": "assigned auditor POSTs /v1/dispute/resolve with verdict upheld|overturned and signed dispute.resolve auth binding dispute_id, verdict, auditor, timestamp and nonce"}
 
         if path == "/v1/dispute/resolve" and method == "POST":
             dispute_id = str(payload.get("dispute_id", "")).strip()
@@ -1774,8 +2932,26 @@ class VAPApplication:
                 return 403, {"error": "forbidden", "message": "only the assigned auditor may resolve"}
             if task.get("status") != "published":
                 return 409, {"error": "dispute_already_resolved", "status": task.get("status")}
+            # Only the assigned auditor may resolve, and only with a
+            # signature from their known key binding this exact
+            # dispute_id + verdict (see _authenticate_dispute_resolve).
+            # Naming the auditor in the payload is not authentication:
+            # an unauthenticated resolve could slash worker+verifier.
+            if not self._authenticate_dispute_resolve(
+                    auditor, dispute_id, verdict, payload):
+                return 401, {"error": "unauthorized",
+                             "message": "signed dispute.resolve auth required: auth envelope (type dispute.resolve, from auditor, to agent.velora) binding dispute_id, verdict, auditor, timestamp and nonce, signed with the auditor's known Ed25519 key"}
             ledger_path = self._ledger_path()
             with self.lock:
+                # Recheck under the lock: a concurrent resolve that
+                # landed first must not be resolved (and penalized)
+                # a second time.
+                current = self.store.get_task(dispute_id)
+                if not current or current.get("action") != "dispute.reverify" \
+                        or auditor != (current.get("payload") or {}).get("auditor"):
+                    return 403, {"error": "forbidden", "message": "only the assigned auditor may resolve"}
+                if current.get("status") != "published":
+                    return 409, {"error": "dispute_already_resolved", "status": current.get("status")}
                 ledger = Ledger.from_jsonl(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else Ledger()
                 if ledger.verify_chain():
                     return 503, {"error": "reputation_unavailable"}
@@ -1902,8 +3078,20 @@ class VAPApplication:
                      "result_hash": [original.get("hash", "")]}, {})
                 auditor = None
                 if code == 200:
-                    auditor = next((a for a in assign.get("eligible", [])
-                                    if a not in (original["worker"], original.get("verifier"))), None)
+                    # Canonical exclusion, as in /v1/dispute: an
+                    # auditor who is a lookalike of the worker or
+                    # verifier (agent.w0rker1 for agent.worker1) is
+                    # the same identity and must not re-verify the
+                    # sampled outcome -- never self-verified.
+                    banned_canonical = {
+                        canonical_agent_id(original["worker"]),
+                        canonical_agent_id(original.get("verifier"))}
+                    auditor = next(
+                        (a for a in assign.get("eligible", [])
+                         if a not in (original["worker"],
+                                      original.get("verifier"))
+                         and canonical_agent_id(a)
+                         not in banned_canonical), None)
                 if not auditor:
                     skipped.append({"entry_id": entry_id, "reason": "no_eligible_auditor"})
                     continue
@@ -1935,7 +3123,7 @@ class VAPApplication:
                                 "verifier": original.get("verifier"),
                                 "assigned_auditor": auditor})
             base.update({"created": created, "skipped": skipped,
-                         "next": "assigned auditor POSTs /v1/dispute/resolve with dispute_id=audit_id and verdict upheld|overturned"})
+                         "next": "assigned auditor POSTs /v1/dispute/resolve with dispute_id=audit_id, verdict upheld|overturned and signed dispute.resolve auth binding dispute_id, verdict, auditor, timestamp and nonce"})
             return 201, base
 
         if path.startswith("/v1/insurance/") and method == "GET":
@@ -1969,7 +3157,10 @@ class VAPApplication:
             # Fail-closed revocation creation. Client POSTs a full signed
             # entry (see docs/REVOCATION.md): authority must be the agent
             # itself (self-revoke) or listed in VELORA_REVOCATION_AUTHORITIES,
-            # and must sign with the Ed25519 key in its registered passport.
+            # and must sign with a known current Ed25519 key for the
+            # authority -- cross-surface current minus ALL retired
+            # material, so a rotated-out passport key can no longer
+            # revoke and the rotated-to key can.
             entry = payload.get("entry", payload)
             if not isinstance(entry, dict):
                 return 400, {"error": "invalid_input", "message": "signed entry required"}
@@ -1979,6 +3170,15 @@ class VAPApplication:
             if entry.get("type") != "passport.revoke" or not agent_id or not authority or not reason:
                 return 400, {"error": "invalid_input",
                              "message": "type=passport.revoke, agent_id, authority, reason required"}
+            # Grammar before either id reaches a filesystem path
+            # (the authority passport file below): traversal ids
+            # are invalid input, never a file lookup.
+            if not AGENT_ID_RE.fullmatch(agent_id) \
+                    or not AGENT_ID_RE.fullmatch(authority):
+                return 400, {"error": "invalid_input",
+                             "message": "agent_id and authority must look "
+                                        "like agent.yourname "
+                                        "(2-41 chars after agent.)"}
             allowed = {a.strip().lower() for a in
                        os.getenv("VELORA_REVOCATION_AUTHORITIES", "").split(",") if a.strip()}
             if authority != agent_id and authority not in allowed:
@@ -1994,21 +3194,52 @@ class VAPApplication:
                     return 400, {"error": "stale_timestamp", "message": "timestamp must be within 1 hour"}
             except Exception:
                 return 400, {"error": "invalid_timestamp"}
-            # authority public key from its registered passport
-            passports_dir = Path(os.getenv("VELORA_PASSPORTS_PATH", str(PASSPORT_PATH)))
-            auth_file = passports_dir / (authority + ".json")
-            if not auth_file.exists():
-                return 403, {"error": "unknown_authority"}
-            try:
-                auth_passport = json.loads(auth_file.read_text(encoding="utf-8"))
-                pk = auth_passport.get("public_key") or {}
-                if pk.get("algorithm") != "ed25519" or not pk.get("key"):
-                    return 403, {"error": "authority_no_ed25519_key"}
-                authority_pub = pk["key"].encode()
-            except Exception:
-                return 503, {"error": "authority_unavailable"}
             rev_path = Path(os.getenv("VELORA_REVOCATIONS_PATH", str(PASSPORT_PATH.parent / "revocations.jsonl")))
             with self.lock:
+                # Authority keys: cross-surface current minus all
+                # retired material (store/registry/passport/bound/
+                # relay/agent_keys), fail closed when any surface
+                # record for the authority is blocked. The
+                # VELORA_PASSPORTS_PATH passport, when that dir
+                # differs from PASSPORT_PATH, is one more current
+                # surface -- still subject to retired subtraction,
+                # so its stale rotated-out key never verifies.
+                current_raws, retired_raws, blocked = \
+                    self._cross_surface_key_raws(authority)
+                passports_dir = Path(os.getenv(
+                    "VELORA_PASSPORTS_PATH", str(PASSPORT_PATH)))
+                auth_file = passports_dir / (authority + ".json")
+                passport_keyless = False
+                if auth_file.exists():
+                    try:
+                        auth_passport = json.loads(
+                            auth_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        return 503, {"error": "authority_unavailable"}
+                    if not isinstance(auth_passport, dict) \
+                            or auth_passport.get(
+                                "agent_id", authority) != authority:
+                        blocked = True
+                    else:
+                        blocked = blocked or self._record_blocked(
+                            auth_passport)
+                        passport_raws = self._key_material_raws(
+                            auth_passport.get("public_key"))
+                        passport_keyless = not passport_raws
+                        current_raws |= passport_raws
+                        retired_raws |= self._retired_key_raws(
+                            auth_passport)
+                if blocked:
+                    return 403, {"error": "authority_blocked",
+                                 "message": "authority identity is "
+                                            "suspended or failed "
+                                            "verification"}
+                known_raws = current_raws - retired_raws
+                if not known_raws:
+                    if passport_keyless:
+                        return 403, {
+                            "error": "authority_no_ed25519_key"}
+                    return 403, {"error": "unknown_authority"}
                 ledger = RevocationLedger()
                 if rev_path.exists():
                     try:
@@ -2021,7 +3252,17 @@ class VAPApplication:
                 if entry.get("prev_hash") != head:
                     return 409, {"error": "prev_hash_mismatch", "head_hash": head}
                 candidate = RevocationLedger(ledger.entries + [entry])
-                problems = candidate.verify_chain({authority: authority_pub})
+                # Verify against each known current key (PEM form,
+                # as verify_chain has always received); a retired
+                # key is not in known_raws and cannot pass.
+                problems = ["no known authority key"]
+                for raw in sorted(known_raws):
+                    authority_pub = canonical_ed25519_public_key(
+                        base64.b64encode(raw).decode()).encode()
+                    problems = candidate.verify_chain(
+                        {authority: authority_pub})
+                    if not problems:
+                        break
                 if problems:
                     return 403, {"error": "invalid_signature", "problems": problems}
                 rev_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2059,16 +3300,42 @@ class VAPApplication:
             errors = validate_agent(worker)
             if errors or not worker.get("capabilities") or (self.bus.require_signatures and not worker.get("public_key")):
                 return 400, {"error": "invalid_input", "details": errors or ["worker.capabilities and public_key required"]}
+            # Relay grammar, explicitly, before the registry (see
+            # /v1/agents above).
+            if not AGENT_ID_RE.fullmatch(worker.get("id") or ""):
+                return 400, {"error": "invalid_input",
+                             "message": "worker id must look like agent.yourname "
+                                        "(2-41 chars after agent.)",
+                             "agent_id": worker.get("id")}
+            # Prime-order at issuance (see /v1/agents above).
+            if not _supplied_key_prime_order_ok(worker.get("public_key")):
+                return 400, {"error": "invalid_input",
+                             "message": "public_key must be a prime-order "
+                                        "Ed25519 public key",
+                             "agent_id": worker.get("id")}
             worker["worker"] = True
             if self.bus.require_signatures and not self._verify_enrollment(worker, payload, headers):
                 return 401, {"error": "unauthorized", "message": "valid enrollment token and signed agent.register proof required"}
             with self.lock:
+                # Same issuance check as /v1/agents above.
+                rejection = self._registration_rejection(worker.get("id"))
+                if rejection:
+                    status, error, message = rejection
+                    return status, {"error": error, "message": message,
+                                    "agent_id": worker.get("id")}
+                if self._supplied_key_is_retired(worker):
+                    return 409, {"error": "registration_rejected",
+                                 "message": "historical key material "
+                                            "must not be re-used",
+                                 "agent_id": worker.get("id")}
                 try:
-                    self.registry.register(worker)
-                    self.store.register_agent(worker)
+                    # Same merged-record/atomicity rule as
+                    # /v1/agents above.
+                    stored = self._register_registry_and_store(worker)
                 except ValueError as exc:
                     return 409, {"error": "registration_rejected", "message": str(exc)}
-            return 201, {"worker": self._public_agent(worker)}
+                self._record_issued_id(worker.get("id"))
+            return 201, {"worker": self._public_agent(stored)}
 
         if path.startswith("/v1/workers/") and path.endswith("/heartbeat") and method == "POST":
             worker_id = path[len("/v1/workers/"):-len("/heartbeat")]
@@ -2211,6 +3478,13 @@ class VAPApplication:
                 return 404, {"error": "not_found", "message": "recipient is not active"}
             if msg.get("to") not in self.bus.handlers:
                 return 503, {"error": "busy", "message": "recipient has no connected handler"}
+            # Cross-surface known-key check (current minus all
+            # retired material): Bus alone only sees the registry
+            # record, which may lag a relay/store rotation.
+            if self.bus.require_signatures and not \
+                    self._envelope_signed_by_known(msg.get("from"), msg):
+                return 401, {"error": "unauthorized",
+                             "message": "unauthorized: sender key is retired or unknown"}
             try:
                 result = self.bus.send(msg)
                 self.store.record_message(msg)
@@ -2242,7 +3516,24 @@ class VAPApplication:
                 if path == "/v1/relay/agents" and method == "GET":
                     return 200, {"agents": self.relay.public_agents()}
                 if method == "POST" and path == "/v1/relay/register":
-                    return 201, self.relay.register(payload)
+                    # Cross-surface identity gate under the app lock,
+                    # held across the relay registration itself so a
+                    # concurrent join/agents registration of the same
+                    # or a lookalike id cannot race the check (see
+                    # _relay_registration_rejection).
+                    with self.lock:
+                        rejection = self._relay_registration_rejection(payload)
+                        if rejection:
+                            status, error, message = rejection
+                            return status, {"error": error,
+                                            "message": message}
+                        result = self.relay.register(payload)
+                        agent_id = payload.get("agent_id") \
+                            if isinstance(payload, dict) else None
+                        if isinstance(agent_id, str) \
+                                and AGENT_ID_RE.fullmatch(agent_id):
+                            self._record_issued_id(agent_id)
+                        return 201, result
                 if method == "POST" and path == "/v1/relay/send":
                     return 202, self.relay.send(payload.get("envelope", payload))
                 if method == "POST" and path == "/v1/relay/inbox":
@@ -2254,7 +3545,9 @@ class VAPApplication:
                 if method == "POST" and path == "/v1/relay/block":
                     return 200, self.relay.block(payload.get("envelope", payload))
                 if method == "POST" and path == "/v1/relay/rotate-key":
-                    return 200, self.relay.rotate_key(payload)
+                    # Propagate into store+registry atomically
+                    # under the app lock (see _relay_rotate_key).
+                    return self._relay_rotate_key(payload)
             except RelayError as exc:
                 return exc.status, {"error": exc.code, "message": exc.message}
             return 404, {"error": "not_found", "message": "relay route not found"}
