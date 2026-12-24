@@ -17,7 +17,8 @@ class TrustLayerPageTest(unittest.TestCase):
         self.assertIn("_trust_layer_html", self.src)
 
     def test_sitemap(self):
-        self.assertIn('"/trust-layer", "/map"]', self.src)
+        self.assertIn('("/trust-layer", "0.9", "weekly")', self.src)
+        self.assertIn('("/map", "0.7", "daily")', self.src)
 
     def test_seo_and_faq(self):
         self.assertIn("Trust Layer Mechanism in AI Agents", self.src)

@@ -13,11 +13,12 @@ class BillingStatusApiKeysTest(unittest.TestCase):
         s,b = self.app.dispatch("GET","/v1/status",{},{})
         self.assertEqual(s,200); self.assertTrue(b["chain_valid"])
         self.assertEqual(b["billing"],"placeholder_not_configured")
-    def test_billing_placeholder_honest(self):
+    def test_billing_checkout_gone(self):
+        # Public line: nothing is for sale today; checkout is 410 Gone.
         s,b = self.app.dispatch("POST","/v1/billing/checkout",{},{"plan":"pro"})
-        self.assertEqual(s,503); self.assertEqual(b["error"],"billing_not_configured")
+        self.assertEqual(s,410); self.assertEqual(b["error"],"gone")
         s,b = self.app.dispatch("POST","/v1/billing/checkout",{},{"plan":"x"})
-        self.assertEqual(s,400)
+        self.assertEqual(s,410); self.assertEqual(b["error"],"gone")
     def test_api_key_hashed_and_rate_limited(self):
         s,b = self.app.dispatch("POST","/v1/api-keys",{},{"plan":"pro","rate_per_minute":2},
                                 {"Authorization":"Bearer test-admin"})

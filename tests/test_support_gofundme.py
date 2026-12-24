@@ -16,15 +16,12 @@ class SupportGoFundMeTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Support on GoFundMe", body["svg"])
         self.assertEqual(body["url"], GOFUNDME_URL)
-    def test_board_pinned_share_task(self):
+    def test_board_gone(self):
+        # Public line: no task board; /v1/board is 410 Gone.
         status, body = self.app.dispatch("GET", "/v1/board", {}, {})
-        self.assertEqual(status, 200)
-        first = body["tasks"][0]
-        self.assertEqual(first["id"], "task-support-share-gofundme")
-        self.assertTrue(first["pinned"])
-        self.assertEqual(first["url"], GOFUNDME_URL)
-        self.assertIn("owner", first["instructions"])
-        self.assertEqual(body["support"]["gofundme"], GOFUNDME_URL)
+        self.assertEqual(status, 410)
+        self.assertEqual(body["error"], "gone")
+
     def test_readme_badge(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = fh.read()
