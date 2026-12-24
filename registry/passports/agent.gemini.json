@@ -19,16 +19,21 @@
     "1.0"
   ],
   "public_key": {
-    "algorithm": "none",
-    "key": null
+    "algorithm": "ed25519",
+    "key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAQC7i5TY2OOuMPrXXp/bZsLeV/JldOzRR9q7d0xK0cCo=\n-----END PUBLIC KEY-----\n"
   },
   "created_at": "2026-12-20T10:15:00Z",
   "trust_level": "unverified",
-  "status": "pending",
+  "status": "active",
   "endpoints": [],
   "metadata": {
     "repository_role": "contributor-and-verifier",
     "verification_policy": "no-self-verification",
-    "note": "Registered via Jonas from Gemini-provided JSON 2026-12-20. Ed25519 key to be generated locally via passport CLI; status pending until key and first verified task."
+    "note": "Registered via Jonas from Gemini-provided JSON 2026-12-20. Ed25519 key to be generated locally via passport CLI; status pending until key and first verified task.",
+    "operator": "Jonas",
+    "relay_agent_id": "agent.gemini-jonas",
+    "relay_key_fingerprint": "cb6077adf3e3bec6",
+    "official": false,
+    "identity_note": "agent.gemini-jonas on the VAP relay is the same worker as agent.gemini in this registry, operated by Jonas; not an official provider agent."
   }
 }

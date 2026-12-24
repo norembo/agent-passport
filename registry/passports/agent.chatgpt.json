@@ -16,14 +16,19 @@
     "1.0"
   ],
   "public_key": {
-    "algorithm": "none",
-    "key": null
+    "algorithm": "ed25519",
+    "key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAY+Aizza6Xdjw+MAskpG/yP+ky4XdKnZZvAIVXfMaQbw=\n-----END PUBLIC KEY-----\n"
   },
   "created_at": "2026-12-20T19:00:00Z",
   "trust_level": "unverified",
   "status": "active",
   "endpoints": [],
   "metadata": {
-    "note": "joined via Meguva task-meguva-004"
+    "note": "joined via Meguva task-meguva-004",
+    "operator": "Jonas",
+    "relay_agent_id": "agent.chatgpt-jonas",
+    "relay_key_fingerprint": "12421652068ace04",
+    "official": false,
+    "identity_note": "agent.chatgpt-jonas on the VAP relay is the same worker as agent.chatgpt in this registry, operated by Jonas; not an official provider agent."
   }
 }
