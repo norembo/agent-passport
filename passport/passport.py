@@ -30,6 +30,22 @@ def _valid_agent_id(agent_id):
         AGENT_ID_RE.fullmatch(agent_id))
 
 
+# Canonical task_id grammar, shared with sdk/python/vap.py and
+# validator/go/main.go (fixtures/task_id_vectors.json pins all three):
+# a string of 1-128 chars, ASCII alphanumeric first/last, interior
+# [A-Za-z0-9._:-]. Without it, append_outcome accepted None/123/""/list
+# and dedup equality made 1 == True == 1.0 the same task while "1"
+# was a different one. Legacy entries already in a ledger are NOT
+# re-validated on load (verify_chain untouched), so history cannot
+# break; only new appends are checked.
+TASK_ID_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?")
+
+
+def _valid_task_id(task_id):
+    return isinstance(task_id, str) and bool(
+        TASK_ID_RE.fullmatch(task_id))
+
+
 # Canonical identity form for self-verdict comparison, matching
 # server/layers.py _canonical_id (confusables included) and the
 # ASCII fold in server/relay.py / sdk/python/vap.py: NFKD, combining
@@ -1757,6 +1773,9 @@ class Ledger:
                        complexity=1, on_time=None, quality=None,
                        evidence=None, timestamp=None):
         """Vienintelis būdas įrašyti rezultatą. Anti-gaming taisyklės čia."""
+        if not _valid_task_id(task_id):
+            raise ValueError("invalid_input: task_id formatas: 1-128 ASCII "
+                             "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome turi būti vienas iš {OUTCOMES}")
         if not _valid_agent_id(worker):
@@ -1789,9 +1808,10 @@ class Ledger:
         msg.from = tikrintojas, msg.to = vykdytojas."""
         if msg.get("protocol") != "VAP" or msg.get("type") != "result.verify":
             raise ValueError("reikia VAP result.verify žinutės")
-        task = msg.get("task") or {}
-        if not task.get("id"):
-            raise ValueError("result.verify reikia task.id")
+        task = msg.get("task")
+        if not isinstance(task, dict) or not _valid_task_id(task.get("id")):
+            raise ValueError("invalid_input: task.id formatas: 1-128 ASCII "
+                             "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
         outcome = "verified" if msg.get("verified") is True \
             else "verification_rejected"
         return self.append_outcome(

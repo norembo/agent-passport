@@ -19,6 +19,18 @@ TYPES = CANONICAL_TYPES | set(ALIAS_TYPES)
 # Rejects agent.x, separator-led (agent.-foo) and overlong ids that
 # the old agent\.[a-z0-9_-]+ grammar let through.
 AGENT_ID_RE = re.compile(r"agent\.[a-z0-9][a-z0-9_-]{1,40}")
+# Canonical task.id grammar, shared with validator/go/main.go and
+# passport/passport.py (fixtures/task_id_vectors.json pins all three):
+# a string of 1-128 chars, ASCII alphanumeric first/last, interior
+# [A-Za-z0-9._:-]. ASCII-only on purpose: exact Go RE2 / Python re
+# parity, no Unicode lookalikes, and numeric/bool/list ids can never
+# collide with (or crash) the string ids used as dict/ledger keys.
+# fullmatch (not $-anchored match) so a trailing newline is rejected.
+TASK_ID_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?")
+
+def valid_task_id(value):
+    return isinstance(value, str) and bool(TASK_ID_RE.fullmatch(value))
+
 ERROR_CODES = {"invalid_input","unsupported_version","unknown_action",
     "unsupported_language","unauthorized","forbidden","replay_detected",
     "rate_limited","busy","deadline_exceeded","needs_human_approval",
@@ -58,10 +70,17 @@ def validate(msg, warnings=None):
         if msg.get(f) and not (isinstance(msg[f], str)
                                and AGENT_ID_RE.fullmatch(msg[f])):
             errors.append(f"{f} formatas: agent.<vardas>")
+    task = msg.get("task")
+    if not isinstance(task, dict): task = {}
     if t in ("task.offer","task.publish"):
-        task = msg.get("task") or {}
-        if not task.get("id") or not task.get("action"):
+        if not valid_task_id(task.get("id")):
+            errors.append("invalid_input: task.id formatas: 1-128 ASCII "
+                          "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
+        if not task.get("action"):
             errors.append("task reikia id ir action")
+    elif "id" in task and not valid_task_id(task["id"]):
+        errors.append("invalid_input: task.id formatas: 1-128 ASCII "
+                      "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
     if t == "agent.register":
         errors += validate_agent(msg.get("agent") or {})
     if t in ("result.submit","task.result") and "result" not in msg:
@@ -1813,9 +1832,12 @@ class TaskBoard:
     """Užduočių būsenų mašina pagal TASK_LIFECYCLE."""
     def __init__(self): self.tasks = {}
     def apply(self, msg):
-        task = msg.get("task") or {}
-        tid = task.get("id")
-        if not tid: return None
+        task = msg.get("task")
+        if not isinstance(task, dict) or "id" not in task: return None
+        tid = task["id"]
+        if not valid_task_id(tid):
+            raise ValueError("invalid_input: task.id formatas: 1-128 ASCII "
+                             "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
         current = self.tasks.get(tid, {}).get("status")
         allowed = TRANSITIONS.get(msg["type"], {})
         if current not in allowed:
