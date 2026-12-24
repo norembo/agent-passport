@@ -12,11 +12,11 @@ def check(name, cond):
     else:
         FAIL += 1; print("FAIL:", name)
 
-def expect_err(name, fn, code=None):
+def expect_err(name, fn, code=None, status=None):
     try:
         fn(); check(name, False)
     except RelayError as e:
-        check(name, code is None or e.code == code)
+        check(name, (code is None or e.code == code) and (status is None or e.status == status))
     except Exception as e:
         print("FAIL(exc):", name, e); check(name, False)
 
@@ -119,7 +119,7 @@ rot_bad_confirm = make_envelope("agent.rotate_key.confirm", "agent.delta", "agen
                                 now=NOW, new_public_key=pub_b64)
 expect_err("rotate with old key after rotation", lambda: r.rotate_key(
     {"agent_id": "agent.delta", "new_public_key": pub_b64, "envelope": rot_bad,
-     "confirm_envelope": rot_bad_confirm}, now=NOW), "unauthorized")
+     "confirm_envelope": rot_bad_confirm}, now=NOW), "key_reuse", 409)
 expect_err("rotate unknown", lambda: r.rotate_key(
     {"agent_id": "agent.nope", "new_public_key": pub_b64, "envelope": rot_env,
      "confirm_envelope": rot_confirm}, now=NOW), "not_found")
