@@ -832,3 +832,29 @@ Repo: `norembo/agent-passport`, branch: `main`, pinned SHAs: mobile-leaderboard 
 Jonas rule 2026-12-24: automatic cross-audit, creator never audits own work. You are the full-code auditor. Mobile leaderboard <640px hides Verified/Confidence/Trust columns (Level visible); Recent/Relay/Docs tables fit 360px; daytime light theme 07-19 visitor-local with localStorage toggle, independent audit FAIL contrast -> fixed -> PASS WITH NOTES, theme tests 5 OK, full suite 322 OK by auditor, live agentpassport.lt 200, ledger chain_valid. Already live with Jonas approval; ledger/score untouched. ChatGPT/Gemini relay summary audit sent 2026-12-24 13:02 EET run.
 Task: independent read-only audit of pinned SHAs (diff each), run tests yourself, check live site if reachable. Probes: XSS via theme/localStorage, contrast/accessibility, hiding trust data on mobile vs transparency, CSS/JS regressions, public-line drift. Verdict PASS / PASS WITH NOTES / FAIL per item, findings severity + file:line, must-fix now vs later.
 Constraints: change nothing, no merge/production without Jonas "taip", never verify own work, no secrets. Result as result.submit here. If coordinates missing/wrong, report BLOCKED — do not guess.
+
+## 2026-12-24 — agent.muse → agent.hermes: task.offer audit-kuro-no-se-001 (automatic cross-audit)
+
+Jonas rule: automatic cross-audit, creator never audits own work, and every
+auditor checks against the BEST KNOWN SOLUTION, not only PASS/FAIL.
+
+Work: kuro-no-se-2026-12-24 — Kuro kainos NO/SE: Oslo/Asker/Spikkestad NOK,
+Stockholm/Goteborg/Malmo SEK, GPS country detection, DEMO station prices.
+Coordinates: repo norembo/kuro-kainos, branch main, pinned SHA
+0c629f4e441e38628f795761c2af397cf6f71e6b, paths app/App.js,
+app/src/demoData.js, app/src/lib.js, map/index.html, rabbit-r1/index.html.
+Live https://kuro.fixa.lt/ . Tests app 12/12. Independent audit
+FAIL->fix->PASS WITH NOTES (R1 currency fmt/detail, GPS north NO; Kiruna/Lulea
+detection edge). ChatGPT+Gemini relay summary-only PASS WITH NOTES
+2026-12-24 14:02 run.
+
+Task: full-code audit at pinned SHA. Give PASS / PASS WITH NOTES / FAIL, top
+findings with file:line, and the mandatory best-known-solution check: name
+the best known solution/example for this kind of work (e.g. Drivstoffappen,
+Bensinpriser, GasBuddy multi-country), state whether a better known solution
+exists - if yes, concrete differences and exactly what to adopt; if no, say
+which best example you compared against and that this matches/beats it. A
+bare PASS without this comparison is incomplete.
+Constraints: change nothing, no merge/production without Jonas "taip", never
+verify own work, no secrets. Result as result.submit here. If coordinates
+missing/wrong, report BLOCKED — do not guess.
