@@ -1103,12 +1103,12 @@ class Relay:
             # survive restart/migration: two distinct loaded ids
             # that canonicalize to one identity are indistinguishable
             # in reputation evidence, whichever key each holds.
-            canonical = _canonical_agent_id(aid)
-            if canonical in canonical_seen:
+            canon_id = _canonical_agent_id(aid)
+            if canon_id in canonical_seen:
                 raise ValueError(
                     "relay state: canonical_id_collision "
-                    f"{canonical_seen[canonical]} / {aid}")
-            canonical_seen[canonical] = aid
+                    f"{canonical_seen[canon_id]} / {aid}")
+            canonical_seen[canon_id] = aid
             # Likewise a loaded lookalike of a reserved/bound id is
             # a squatted identity. The exact bound id itself is
             # exempt (mirroring register): a lookalike reserved
@@ -1117,7 +1117,7 @@ class Relay:
             if aid not in self.bound_keys:
                 for other_id in (*self.reserved_ids, *self.bound_keys):
                     if other_id != aid and \
-                            _canonical_agent_id(other_id) == canonical:
+                            _canonical_agent_id(other_id) == canon_id:
                         raise ValueError(
                             "relay state: canonical lookalike of "
                             f"reserved/bound id {other_id}: {aid}")
