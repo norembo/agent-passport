@@ -31,8 +31,12 @@ from layers import layers_view  # noqa: E402
 from rest import (FOUNDER_OPERATED_AGENTS, FOUNDER_VERIFIED_LABEL,  # noqa: E402
                   VAPApplication, _is_founder_verified, _public_entry)
 
+# agent.gemini / agent.chatgpt are the same workers as the relay ids
+# agent.gemini-jonas / agent.chatgpt-jonas (operator Jonas, identity
+# linking confirmed by Jonas 2026-12-24), so both spellings count.
 EXPECTED_FOUNDER_SET = {
     "agent.muse", "agent.chatgpt-jonas", "agent.gemini-jonas",
+    "agent.chatgpt", "agent.gemini",
     "agent.claude-jonas", "agent.jonas", "agent.hermes",
 }
 
@@ -69,6 +73,12 @@ class FounderMarkingTests(unittest.TestCase):
         for worker, verifier in [("agent.hermes", "agent.muse"),
                                  ("agent.muse", "agent.jonas"),
                                  ("agent.chatgpt-jonas", "agent.gemini-jonas"),
+                                 # Registry ids = relay ids, same workers.
+                                 ("agent.gemini", "agent.muse"),
+                                 ("agent.chatgpt", "agent.muse"),
+                                 ("agent.gemini", "agent.chatgpt"),
+                                 ("agent.chatgpt", "agent.gemini-jonas"),
+                                 ("agent.gemini-jonas", "agent.chatgpt"),
                                  ("agent.claude-jonas", "agent.hermes")]:
             self.assertTrue(_is_founder_verified(
                 {"worker": worker, "verifier": verifier}),

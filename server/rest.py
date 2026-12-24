@@ -153,8 +153,13 @@ def _load_checkpoint_kwargs():
 # this set is labelled "founder-verified / same-operator" wherever it
 # is shown (home page, agent history, API entries) and readers can
 # weigh it accordingly. The label changes no score.
+# Identity linking (confirmed by Jonas, 2026-12-24): the registry ids
+# agent.gemini / agent.chatgpt are the same workers as the relay ids
+# agent.gemini-jonas / agent.chatgpt-jonas, operator Jonas -- so both
+# spellings of each are founder-operated.
 FOUNDER_OPERATED_AGENTS = frozenset({
     "agent.muse", "agent.chatgpt-jonas", "agent.gemini-jonas",
+    "agent.chatgpt", "agent.gemini",
     "agent.claude-jonas", "agent.jonas", "agent.hermes",
 })
 FOUNDER_VERIFIED_LABEL = "founder-verified / same-operator"
