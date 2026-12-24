@@ -70,10 +70,11 @@ class RevokeEndpointTest(unittest.TestCase):
         code, _ = self.app.dispatch("POST", "/v1/revoke", {}, {"entry": make_entry(self.priv, "agent.bad", "agent.bad", prev_hash="deadbeef")})
         self.assertEqual(code, 409)
 
-    def test_network_has_insurance(self):
+    def test_network_no_insurance(self):
+        # Public line: insurance vertical removed from /network.
         code, r = self.app.dispatch("GET", "/network", {}, {})
         self.assertEqual(code, 200)
-        self.assertIn("agent-passport-insurance", r["html"])
+        self.assertNotIn("agent-passport-insurance", r["html"])
 
 if __name__ == "__main__":
     unittest.main()
