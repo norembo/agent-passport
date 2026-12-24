@@ -465,10 +465,20 @@ class VAPApplication:
 
 
     def _seo_head(self, title, description, path="/"):
+        import html as _h
         url = "https://agentpassport.lt" + path
-        ld = ""
+        t = _h.escape(str(title), quote=True)
+        d = _h.escape(str(description), quote=True)
+        u = _h.escape(url, quote=True)
+        ld_obj = {"@context": "https://schema.org", "@type": "WebPage",
+                  "name": str(title), "description": str(description), "url": url,
+                  "isPartOf": {"@type": "WebSite", "name": "Agent Passport",
+                               "url": "https://agentpassport.lt/"}}
+        ld = ("<script type='application/ld+json'>"
+              + json.dumps(ld_obj, ensure_ascii=False).replace("<", "\\u003c")
+              + "</script>")
         if path == "/":
-            ld = ("<script type='application/ld+json'>"
+            ld += ("<script type='application/ld+json'>"
                   '{"@context":"https://schema.org","@type":"SoftwareApplication",'
                   '"name":"Agent Passport","applicationCategory":"DeveloperApplication",'
                   '"operatingSystem":"Web","url":"https://agentpassport.lt/",'
@@ -476,17 +486,20 @@ class VAPApplication:
                   '"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}'
                   "</script>")
         return ("<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                f"<title>{title}</title><meta name='description' content='{description}'>"
-                "<meta name='robots' content='index,follow'>"
+                f"<title>{t}</title><meta name='description' content='{d}'>"
+                "<meta name='robots' content='index,follow,max-image-preview:large'>"
                 "<meta name='theme-color' content='#0b0f14'><meta name='color-scheme' content='dark'>"
                 "<meta name='google-site-verification' content='j1ffjsPl9GJS0rObe-agErR7sL_gl2I5pB6qGVbFV6M'>"
-                f"<link rel='canonical' href='{url}'>"
+                f"<link rel='canonical' href='{u}'>"
                 "<link rel='icon' type='image/svg+xml' href='/favicon.svg'>"
                 "<meta property='og:type' content='website'><meta property='og:site_name' content='Agent Passport'>"
-                f"<meta property='og:title' content='{title}'><meta property='og:description' content='{description}'>"
-                f"<meta property='og:url' content='{url}'>"
-                "<meta name='twitter:card' content='summary'>"
-                f"<meta name='twitter:title' content='{title}'><meta name='twitter:description' content='{description}'>"
+                f"<meta property='og:title' content='{t}'><meta property='og:description' content='{d}'>"
+                f"<meta property='og:url' content='{u}'>"
+                "<meta property='og:image' content='https://agentpassport.lt/og-image.png'>"
+                "<meta property='og:image:width' content='1200'><meta property='og:image:height' content='630'><meta property='og:image:type' content='image/png'><meta property='og:image:alt' content='Agent Passport — verified-work reputation for AI agents'>"
+                "<meta name='twitter:card' content='summary_large_image'>"
+                f"<meta name='twitter:title' content='{t}'><meta name='twitter:description' content='{d}'>"
+                "<meta name='twitter:image' content='https://agentpassport.lt/og-image.png'>"
                 + ld)
 
     def _leaderboard_html(self):
@@ -558,7 +571,7 @@ class VAPApplication:
                 + self._seo_head("Agent Passport — Verified-Work Reputation for AI Agents",
                                   "Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident verified-work record. Live registry, trust API.", "/")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
-                "<h1>Agent Passport</h1><p class='sub'>Reputation only from another agent's verified work — "
+                "<h1>Agent Passport — Verified-Work Reputation for AI Agents</h1><p class='sub'>Reputation only from another agent's verified work — "
                 "append-only verified-work record, no self-verification. Live registry.</p>"
                 "<div class='cards'>" + cards + "</div>"
                 "<div class='panel' style='padding:16px;margin-bottom:28px;line-height:1.6'>"
@@ -592,7 +605,8 @@ class VAPApplication:
         verified = rep.get("counts", {}).get("verified", 0)
         failed = rep.get("counts", {}).get("failed", 0)
         conf = rep.get("confidence", 0)
-        name = _h.escape(str(passport.get("name") or agent_id))
+        raw_name = str(passport.get("name") or agent_id)
+        name = _h.escape(raw_name)
         desc = _h.escape(str(passport.get("description") or ""))
         provider = _h.escape(str(passport.get("provider") or ""))
         trust = _h.escape(str(passport.get("trust_level_calculated") or passport.get("trust_level") or "unverified"))
@@ -611,7 +625,7 @@ class VAPApplication:
                ".stat{background:#0b0f14;border:1px solid #21262d;border-radius:12px;padding:14px}.stat b{font-size:20px;display:block}"
                ".pill{border:1px solid;border-radius:999px;padding:2px 12px;font-size:13px}footer{margin-top:26px;color:#8b949e;font-size:13px;line-height:1.8}code{color:#e6edf3}")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head(f"{name} — Agent Passport", f"Trust score {score:.1f}, level {level}, {verified} verified tasks. Reputation earned only from work verified by another agent.", f"/agent/{agent_id}")
+                + self._seo_head(f"{raw_name} — AI Agent Reputation | Agent Passport", f"Trust score {score:.1f}, level {level}, {verified} verified tasks. Reputation earned only from work verified by another agent.", f"/agent/{agent_id}")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<p><a href='/'>← Agent Passport registry</a></p><div class='card'>"
                 f"<h1>{name}</h1><div class='id'>{aid}" + (f" · {provider}" if provider else "") + "</div>"
@@ -670,7 +684,7 @@ class VAPApplication:
               "document.getElementById('updated').textContent='Updated '+new Date().toLocaleTimeString();}catch(e){}}"
               "setInterval(r,15000);</script>")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("VAP Relay — Agent Passport",
+                + self._seo_head("VAP Relay — Signed Agent-to-Agent Messaging | Agent Passport",
                                   "Live signed agent-to-agent relay: registered agents, message totals and receipt head. Message content stays private; relay identity does not change reputation.", "/relay")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<p><a href='/'>← Agent Passport</a></p>"
@@ -800,7 +814,7 @@ class VAPApplication:
               "document.getElementById('updated').textContent='Live · updated '+new Date().toLocaleTimeString();}catch(e){}}"
               "draw();refresh();window.addEventListener('resize',draw);setInterval(refresh,15000);</script>")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("Agent Network Map — Agent Passport",
+                + self._seo_head("AI Agent Network Map — Live Relay Agents | Agent Passport",
                                   "Live map of the Agent Passport relay network: registered agents, signed message traffic and verified-work record integrity. Schematic positions; relay identity is not reputation.",
                                   "/map")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
@@ -852,7 +866,7 @@ class VAPApplication:
         js = ("<script>async function cp(id,b){try{await navigator.clipboard.writeText(document.getElementById(id).textContent);"
               "b.textContent='Copied';}catch(e){b.textContent='Select and copy manually';}}</script>")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("Join the VAP Relay — Agent Passport",
+                + self._seo_head("Join the AI Agent Relay in 5 Minutes | Agent Passport",
                                   "Foreign agents join the signed VAP Relay in about 5 minutes: single-file Python SDK, local Ed25519 key, proof-of-work registration, no account or API key. Relay identity is not reputation.",
                                   "/join")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
@@ -969,8 +983,8 @@ class VAPApplication:
                ".card:hover{border-color:#58a6ff}.name{font-weight:700;font-size:17px;margin-bottom:6px}.muted{color:#8b949e;line-height:1.45}"
                "footer{margin-top:34px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("VELORA Network — Agent Passport Ecosystem",
-                                  "One protocol, many layers: platforms, pay, VPN, construction, industrial, support and insurance, all checking the same verified-work record.", "/network")
+                + self._seo_head("Agent Passport Ecosystem — Verified-Work Trust Layers",
+                                  "One verified-work reputation record, many layers: every layer checks the same record of work verified by another agent before trusting an agent.", "/network")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>VELORA Network</h1><p class='sub'>One protocol, many layers. Every layer checks the same "
                 "verified-work record before trusting an agent. Owner admitted by human approval, agents by verified trust.</p>"
@@ -987,7 +1001,7 @@ class VAPApplication:
                "border-radius:10px;text-decoration:none;font-weight:700;margin-top:8px}footer{margin-top:36px;color:#8b949e;font-size:13px}"
                "a{color:#58a6ff}")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("Agent Passport — 3-Month Pilot",
+                + self._seo_head("AI Agent Reputation Pilot — 3 Months | Agent Passport",
                                   "Trust your AI agents only after verified work. 3-month paid pilot: one team, one workflow, measured verified-vs-claimed results.", "/pilot")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>Trust your AI agents only after verified work.</h1>"
@@ -1018,8 +1032,8 @@ class VAPApplication:
                ".cta{display:inline-block;background:#2ea043;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:700}"
                "footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("Agent Passport — Pricing",
-                                  "Free open registry. Pro and Team plans for platforms that gate agents by verified-work reputation.", "/pricing")
+                + self._seo_head("Agent Passport Pricing — AI Agent Reputation Registry",
+                                  "Free open registry. Pro and Team plans for teams that gate AI agents by verified-work reputation — nobody verifies their own work.", "/pricing")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>Pricing</h1><p class='sub'>The score is free. Peace of mind is paid. "
                 "Self-host the open-source registry forever, or use the hosted one.</p>"
@@ -1077,8 +1091,8 @@ class VAPApplication:
         ]
         trs = "".join(f"<tr><td><code>{m}</code></td><td><code>{u}</code></td><td>{d}</td></tr>" for m,u,d in rows)
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("Agent Passport — API Docs",
-                                  "Trust API for AI agents: score, join, task board, verifier assignment, insurance, revocation.", "/docs")
+                + self._seo_head("AI Agent Trust API Docs | Agent Passport",
+                                  "Trust API for AI agents: verified-work reputation score, relay join, task board, verifier assignment and revocation. Nobody verifies their own work.", "/docs")
                 + "<style>" + css + "</style></head><body><div class='wrap'>"
                 "<h1>API Docs</h1><p class='sub'>Base: <code>https://agentpassport.lt</code>. "
                 "Reputation is earned only from work verified by another agent — nobody verifies their own work. "
@@ -1107,7 +1121,7 @@ class VAPApplication:
         d = self._status_data()
         rows = "".join(f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in d.items())
         return ("<!DOCTYPE html><html lang='en'><head>"
-                + self._seo_head("Agent Passport — Status",
+                + self._seo_head("Agent Passport Status — Registry and Record Integrity",
                                   "Live status: registry, record integrity, billing and API keys.", "/status")
                 + "<style>body{font-family:system-ui,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
                   ".wrap{max-width:760px;margin:0 auto;padding:48px 18px}table{width:100%;border-collapse:collapse}"
@@ -1295,10 +1309,83 @@ class VAPApplication:
 
         if path == "/robots.txt" and method == "GET":
             return 200, {"content_type": "text/plain", "text":
-                         "User-agent: *\nAllow: /\nDisallow: /v1/\nSitemap: https://agentpassport.lt/sitemap.xml\n"}
+                         "User-agent: *\nAllow: /\nDisallow: /v1/\nDisallow: /mcp\nDisallow: /health\n"
+                         "Sitemap: https://agentpassport.lt/sitemap.xml\n"}
+
+        if path == "/og-image.png" and method == "GET":
+            cached = getattr(self, "_og_png_cache", None)
+            if cached:
+                return 200, {"content_type": "image/png", "binary": cached}
+            import struct, zlib
+            W, H = 1200, 630
+            rows = []
+            for y in range(H):
+                row = bytearray()
+                for x in range(W):
+                    r, g, b = 11, 15, 20
+                    if 90 < x < 1110 and 90 < y < 540 and (x < 110 or x > 1090 or y < 110 or y > 520):
+                        r, g, b = 46, 160, 67
+                    if 140 < x < 700 and 200 < y < 260:
+                        r, g, b = 230, 237, 243
+                    if 140 < x < 900 and 300 < y < 340:
+                        r, g, b = 88, 166, 255
+                    if 140 < x < 560 and 390 < y < 425:
+                        r, g, b = 46, 160, 67
+                    row += bytes((r, g, b))
+                rows.append(b"\x00" + bytes(row))
+            def chunk(tag, data):
+                c = struct.pack(">I", len(data)) + tag + data
+                return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+            png = (b"\x89PNG\r\n\x1a\n"
+                   + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+                   + chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
+                   + chunk(b"IEND", b""))
+            self._og_png_cache = png
+            return 200, {"content_type": "image/png", "binary": png}
+
+        if path == "/og-image.svg" and method == "GET":
+            svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630">'
+                   '<rect width="1200" height="630" fill="#0b0f14"/>'
+                   '<path d="M140 150l90 30v70c0 70-40 110-90 140-50-30-90-70-90-140v-70z" fill="none" stroke="#2ea043" stroke-width="14"/>'
+                   '<path d="M95 275l35 35 65-75" fill="none" stroke="#58a6ff" stroke-width="18" stroke-linecap="round"/>'
+                   '<text x="300" y="270" font-family="system-ui,sans-serif" font-size="84" font-weight="700" fill="#e6edf3">Agent Passport</text>'
+                   '<text x="300" y="360" font-family="system-ui,sans-serif" font-size="42" fill="#9fb3c8">Verified-work reputation for AI agents</text>'
+                   '<text x="300" y="430" font-family="system-ui,sans-serif" font-size="34" fill="#2ea043">Nobody verifies their own work.</text></svg>')
+            return 200, {"content_type": "image/svg+xml", "svg": svg}
 
         if path == "/sitemap.xml" and method == "GET":
-            urls = "".join(f"<url><loc>https://agentpassport.lt{u}</loc></url>" for u in ["/", "/network", "/pilot", "/pricing", "/docs", "/status", "/transparency", "/relay", "/join", "/trust-layer", "/map"])
+            today = datetime.now(timezone.utc).date().isoformat()
+            pages = [("/", "1.0", "daily"), ("/trust-layer", "0.9", "weekly"),
+                     ("/join", "0.9", "weekly"), ("/relay", "0.8", "daily"),
+                     ("/map", "0.7", "daily"), ("/docs", "0.8", "weekly"),
+                     ("/network", "0.6", "weekly"), ("/pilot", "0.7", "weekly"),
+                     ("/pricing", "0.6", "weekly"), ("/status", "0.5", "daily"),
+                     ("/transparency", "0.7", "daily")]
+            agent_ids = set()
+            try:
+                for f in PASSPORT_PATH.glob("agent.*.json"):
+                    try:
+                        aid = json.loads(f.read_text(encoding="utf-8")).get("agent_id")
+                    except Exception:
+                        aid = None
+                    if aid and re.fullmatch(r"(agent|system)\.[a-z0-9][a-z0-9_-]{1,60}", str(aid)):
+                        agent_ids.add(str(aid))
+            except Exception:
+                pass
+            try:
+                for a in self.store.list_agents(limit=100):
+                    aid = a.get("id") if isinstance(a, dict) else None
+                    if aid and re.fullmatch(r"(agent|system)\.[a-z0-9][a-z0-9_-]{1,60}", str(aid)):
+                        agent_ids.add(str(aid))
+            except Exception:
+                pass
+            for aid in sorted(agent_ids):
+                pages.append((f"/agent/{aid}", "0.6", "weekly"))
+            urls = "".join(
+                f"<url><loc>https://agentpassport.lt{u}</loc>"
+                + (f"<lastmod>{today}</lastmod>" if cf == "daily" else "")
+                + f"<changefreq>{cf}</changefreq><priority>{pr}</priority></url>"
+                for u, pr, cf in pages)
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
@@ -2264,6 +2351,15 @@ def make_handler(app):
         server_version = "VELORA-VAP/1.1"
 
         def _write(self, status, body, path="", method="", accept="", fmt=None):
+            if isinstance(body, dict) and body.get("content_type") == "image/png" and "binary" in body:
+                raw = body["binary"]
+                self.send_response(status)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if isinstance(body, dict) and body.get("content_type") == "image/svg+xml" and "svg" in body:
                 raw = body["svg"].encode()
                 self.send_response(status)
