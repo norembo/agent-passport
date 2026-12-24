@@ -22,9 +22,27 @@ class TestAuditSample(unittest.TestCase):
         os.environ["VELORA_LEDGER_PATH"] = str(self.ledger_path)
         from rest import VAPApplication
         self.app = VAPApplication()
+        self._register()
     def tearDown(self):
         self.app.close(); os.environ.pop("VELORA_LEDGER_PATH", None); self.tmp.cleanup()
 
+    SEEDS = {"agent.muse": 43, "agent.hermes": 44, "agent.chatgpt": 45}
+    def _register(self):
+        import base64
+        from relay import ed25519_keypair
+        for aid, b in list(self.SEEDS.items()) + [("agent.challengerx", 46)]:
+            _s, pub = ed25519_keypair(bytes([b]) * 32)
+            self.app.store.register_agent(
+                {"id": aid, "name": aid, "version": "1.0.0",
+                 "capabilities": [], "protocol_versions": ["1.0"],
+                 "status": "active",
+                 "public_key": base64.b64encode(pub).decode()})
+    def _auth(self, dispute_id, auditor, verdict):
+        from relay import ed25519_keypair, make_envelope
+        seed, _p = ed25519_keypair(bytes([self.SEEDS[auditor]]) * 32)
+        return make_envelope("dispute.resolve", auditor, "agent.velora",
+                             seed, dispute_id=dispute_id, verdict=verdict,
+                             auditor=auditor)
     def test_sampling_is_deterministic_and_rate_bounded(self):
         a = sample_verified_entries(self.entries, 0.5, "seed-1")
         b = sample_verified_entries(self.entries, 0.5, "seed-1")
@@ -56,7 +74,8 @@ class TestAuditSample(unittest.TestCase):
         # Auditor resolves through the dispute path; overturn slashes.
         code, res = self.app.dispatch("POST", "/v1/dispute/resolve", {},
             {"dispute_id": audit["audit_id"], "auditor": audit["assigned_auditor"],
-             "verdict": "overturned"})
+             "verdict": "overturned",
+             "auth": self._auth(audit["audit_id"], audit["assigned_auditor"], "overturned")})
         self.assertEqual(code, 200, res)
         self.assertEqual(len(res["penalty_entries"]), 2)
         ledger = Ledger.from_jsonl(self.ledger_path.read_text())
