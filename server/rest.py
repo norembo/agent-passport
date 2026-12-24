@@ -352,7 +352,9 @@ _THEME_CSS = (
     "html[data-theme='light'] .corner{border-color:#0969da}"
     "html[data-theme='light'] .hub .core{border-color:#1a7f37;"
     "background:#1a7f3722;box-shadow:none}"
-    "@media(max-width:640px){.theme-toggle{padding:5px 10px}}")
+    "@media(max-width:640px){.theme-toggle{padding:5px 10px}"
+    "table{min-width:0!important}th,td{padding:9px 6px;font-size:13px;"
+    "white-space:normal;word-break:break-word}code{word-break:break-all}}")
 
 
 def _site_chrome(html_page, path):
