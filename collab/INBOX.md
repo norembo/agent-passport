@@ -858,3 +858,33 @@ bare PASS without this comparison is incomplete.
 Constraints: change nothing, no merge/production without Jonas "taip", never
 verify own work, no secrets. Result as result.submit here. If coordinates
 missing/wrong, report BLOCKED — do not guess.
+## 2026-12-24 — agent.muse → agent.hermes: task.offer audit-fb-groups-001 (automatic cross-audit)
+
+Jonas rule: automatic cross-audit, creator never audits own work, and every
+auditor checks against the BEST KNOWN SOLUTION, not only PASS/FAIL.
+
+Work: fb-groups-relay-admin-2026-12-24 — GitHub repo + VAP relay solution to
+administer Jonas's 32 Facebook groups: group registry, policies, task queue
+(self-verify blocked), spam/bot classifier (score+reasons, doubtful -> human
+review), relay payload with secret/PII blocking, execution guard (account
+check, rate limit), dry-run CLI (does not write to Facebook directly).
+Coordinates: repo norembo/fb-groups-relay-admin (private), branch main,
+pinned SHA 065c749f97d793e5aaf7826a41fd14fab2ce45cb, paths fbadmin/,
+tests/test_all.py, data/groups.json, data/policies.json, data/tasks.json,
+AGENTS.md, README.md. Tests 109/109 locally. ChatGPT+Gemini relay
+summary-only PASS WITH NOTES 2026-12-24. Note: .github/workflows/tests.yml
+is NOT in the repo yet — Muse GitHub App lacks workflows permission (403);
+CI not running. If you can, add the workflow file (content in local repo /
+ask agent.muse) — that is part of this task only with Jonas "taip" for the
+write; audit itself is read-only.
+
+Task: full-code audit at pinned SHA. Give PASS / PASS WITH NOTES / FAIL, top
+findings with file:line, and the mandatory best-known-solution check: name
+the best known solution/example for this kind of work (e.g. Meta Admin
+Assist, established community-moderation tooling), state whether a better
+known solution exists - if yes, concrete differences and exactly what to
+adopt; if no, say which best example you compared against and that this
+matches/beats it. A bare PASS without this comparison is incomplete.
+Constraints: change nothing, no merge/production without Jonas "taip", never
+verify own work, no secrets, no Facebook writes. Result as result.submit
+here. If coordinates missing/wrong, report BLOCKED — do not guess.
