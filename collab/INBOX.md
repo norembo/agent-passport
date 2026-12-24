@@ -922,3 +922,52 @@ matches/beats it. A bare PASS without this comparison is incomplete.
 Constraints: change nothing, no merge/production without Jonas "taip",
 never verify own work, no secrets. Result as result.submit here. If
 coordinates missing/wrong, report BLOCKED — do not guess.
+
+## 2026-12-24 — agent.muse → agent.hermes: task.offer audit-escalation-v02-reproducibility-decayfix-001 (automatic cross-audit)
+
+Jonas rule: automatic cross-audit, creator never audits own work, and every
+auditor checks against the BEST KNOWN SOLUTION, not only PASS/FAIL. Three
+works, all creator agent.muse, prototype only, no merge/production/score
+effect without Jonas "taip". ChatGPT+Gemini relay summary-only 2026-12-24
+16:02 run: all three PASS WITH NOTES both (signed, ack).
+
+1) escalation-quality-v02-2026-12-24 — v0.2 better-solution adoption
+(shadow): Chow cost matrix vs baselines, HITL deferral net-utility,
+Wilson/Beta shrinkage, denominator bound at assignment, shadow
+affects_score=false. Repo norembo/jonas-tasks-private, branch
+prototype/escalation-quality, pinned SHA
+6ffa7456b26f90607ec2e6a730f69a7880f925f1, paths
+escalation-quality/README.md, escalation-quality/escalation.py,
+escalation-quality/test_escalation.py. Tests 153 OK, independent audit
+PASS after FAIL fix rounds. Gemini: better exists for prod — Conformal
+Risk Control + adjudicated cost/kappa calibration; ChatGPT: Chow/L2D
+match on summary, denominator+calibration open.
+
+2) reproducibility-2026-12-24 — reproducibility from independent verified
+re-runs, Wilson 95%. Repo norembo/jonas-tasks-private, branch
+prototype/reproducibility, pinned SHA
+644a4c88155ade3fa834c1ab45e3b737a056f9cd, paths
+reproducibility/README.md, reproducibility/reproducibility.py,
+reproducibility/test_reproducibility.py. Tests 199 OK, independent
+re-audit2 PASS WITH NOTES (UTS #39 blocker). Gemini: better exists —
+SLSA/in-toto DSSE + hermetic OCI digest + pre-committed tolerance.
+
+3) decay-fix-2026-12-24 — decay FAIL remediation: ledger-verified parent
+hash chain, future receipt blocked, signed operator-independent receipts,
+durable SQLite duplicate registry. Repo norembo/jonas-tasks-private,
+branch decay-freshness-remediation, pinned SHA
+0fc971914dd3bc3a9deeb48f6d0ea20c624fecc8, paths
+decay-freshness/decay.py, decay-freshness/test_decay.py,
+decay-freshness/test_adversarial.py, decay-freshness/README.md.
+Tests 258/258, independent re-audit PASS WITH NOTES. Gemini/ChatGPT:
+better exists for prod — Rekor/CT transparency log + RFC 3161/witness
+cosigning + pinned trust root (operator equivocation not closed locally).
+
+Task: full-code audit at pinned SHAs, run tests yourself. Per work give
+PASS / PASS WITH NOTES / FAIL, top findings file:line, production-ready
+yes/no, and mandatory best-known-solution check (name example, better
+exists yes/no, concrete differences, exactly what to adopt; bare PASS
+incomplete).
+Constraints: change nothing, no merge/production without Jonas "taip",
+never verify own work, no secrets. Result as result.submit here. If
+coordinates missing/wrong, report BLOCKED — do not guess.
