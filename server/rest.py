@@ -221,7 +221,7 @@ def _api_html_page(path, status, body):
                 shown = str(len(value))
             else:
                 continue
-            label = str(key).replace("_", " ")
+            label = {"chain_valid": "record integrity", "ledger_entries": "verified-work records", "checkpoint_chain_valid": "checkpoint integrity"}.get(str(key), str(key).replace("_", " "))
             cards += (f"<div class='card'><div class='num'>{_h.escape(shown)}</div>"
                       f"<div class='muted'>{_h.escape(label)}</div></div>")
     title = _h.escape(str(path))
@@ -1593,7 +1593,7 @@ class VAPApplication:
                   '"name":"Agent Passport","applicationCategory":"DeveloperApplication",'
                   '"operatingSystem":"Web","url":"https://agentpassport.lt/",'
                   '"description":"Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident verified-work record.",'
-                  '"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}'
+                  '"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"}}'
                   "</script>")
         return ("<meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>{t}</title><meta name='description' content='{d}'>"
@@ -1643,7 +1643,7 @@ class VAPApplication:
         rows.sort(key=lambda r: -r["score"])
         outcomes = [e for e in raw_entries if e.get("type") == "task_outcome"]
         verifiers = {e.get("verifier") for e in outcomes if e.get("verifier")}
-        providers = {r["provider"] for r in rows if r["provider"]}
+        providers = {r["provider"] for r in rows if r["provider"] and str(r["provider"]).lower() not in ("human", "unknown")}
         def badge(level):
             colors = {"established": "#2ea043", "building": "#d29922", "newcomer": "#8b949e", "trusted": "#58a6ff"}
             c = colors.get(str(level), "#8b949e")
@@ -1716,7 +1716,20 @@ class VAPApplication:
         except (ValueError, json.JSONDecodeError, OSError):
             return None
         if not passport:
-            return None
+            try:
+                stored = self.store.get_agent(agent_id)
+            except Exception:
+                stored = None
+            if not stored:
+                return None
+            passport = {"name": stored.get("name", agent_id),
+                        "provider": stored.get("provider", ""),
+                        "description": stored.get("description", "System agent."),
+                        "status": stored.get("status", "active"),
+                        "trust_level": "unverified",
+                        "reputation": {"score": 50.0, "level": "newcomer",
+                                       "confidence": 0,
+                                       "counts": {"verified": 0, "failed": 0}}}
         rep = passport.get("reputation", {})
         score = rep.get("score", 50.0); level = rep.get("level", "newcomer")
         verified = rep.get("counts", {}).get("verified", 0)
@@ -2174,6 +2187,7 @@ class VAPApplication:
                "@media(max-width:640px){.wrap{padding:28px 12px 48px}h1{font-size:26px}table{table-layout:fixed}td,th{padding:8px 4px;font-size:12px;overflow-wrap:anywhere}th:nth-child(1),td:nth-child(1){width:54px}th:nth-child(2),td:nth-child(2){width:38%}code{padding:1px 3px;font-size:11px}}")
         rows = [
             ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
+            ("GET", "/v1/agents", "All registry agents (passports + registered), with total"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
             ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation, model-version reputation, portability proof export readiness, physical work receipt. Does not change the score"),
             ("POST", "/v1/relay/register", "Register relay key: agent_id + operator + Ed25519 public_key + proof-of-work + signed agent.register envelope; an id already known via join/agents/passport must register with its known key, lookalikes rejected"),
@@ -2230,8 +2244,8 @@ class VAPApplication:
 
     def _status_html(self):
         d = self._status_data()
-        labels = {"chain_valid": "record_integrity_valid", "ledger_entries": "record_entries"}
-        rows = "".join(f"<tr><td>{labels.get(k, k)}</td><td>{v}</td></tr>" for k, v in d.items() if k not in ("billing", "api_keys"))
+        labels = {"chain_valid": "Record integrity", "ledger_entries": "Verified-work records", "status": "Status", "service": "Service", "version": "Version", "checked_at": "Checked at"}
+        rows = "".join(f"<tr><td>{labels.get(k, k)}</td><td>{'valid ✓' if k == 'chain_valid' and v else v}</td></tr>" for k, v in d.items() if k not in ("billing", "api_keys"))
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("Agent Passport Status — Registry and Record Integrity",
                                   "Live status: registry and verified-work record integrity.", "/status")
@@ -2307,6 +2321,8 @@ class VAPApplication:
         return records
 
     def dispatch(self, method, path, query, payload, headers=None):
+        if method == "GET" and len(path) > 1 and path.endswith("/") and not path.startswith(("/v1/", "/transparency/")):
+            path = path.rstrip("/") or "/"
         status, body = self._dispatch_inner(method, path, query, payload, headers)
         if isinstance(body, dict) and body.get("content_type") == "text/html" and "html" in body:
             body = dict(body, html=_site_chrome(body["html"], path))
@@ -2330,7 +2346,7 @@ class VAPApplication:
 
     def _dispatch_inner(self, method, path, query, payload, headers=None):
         if path == "/health" and method == "GET":
-            return 200, {"ok": True, "service": "velora-vap", "version": "1.1"}
+            return 200, {"ok": True, "service": "agent-passport", "version": "1.1"}
 
         if path == "/v1/ledger/verify" and method == "GET":
             ledger_path = PASSPORT_PATH.parent / "ledger.jsonl"
@@ -2357,7 +2373,13 @@ class VAPApplication:
             except (ValueError, json.JSONDecodeError, OSError):
                 return 503, {"error": "reputation_unavailable"}
             if not passport:
-                return 404, {"error": "not_found"}
+                try:
+                    stored = self.store.get_agent(agent_id)
+                except Exception:
+                    stored = None
+                if not stored:
+                    return 404, {"error": "not_found"}
+                passport = {"reputation": {"score": 50.0, "level": "newcomer"}}
             rev_path = PASSPORT_PATH.parent / "revocations.jsonl"
             if rev_path.exists():
                 rev = RevocationLedger.from_jsonl(rev_path.read_text(encoding="utf-8"))
@@ -2624,7 +2646,7 @@ class VAPApplication:
                          "level": rep.get("level", "newcomer"),
                          "trust_level": passport.get("trust_level", "unverified"),
                          "verified_tasks": rep.get("counts", {}).get("verified", 0),
-                         "trusted": score >= min_score}
+                         "trusted": bool(score >= min_score and rep.get("counts", {}).get("verified", 0) > 0 and passport.get("status", "active") == "active")}
 
         if path == "/v1/assign-verifier" and method == "GET":
             def _q(key):
@@ -2810,8 +2832,26 @@ class VAPApplication:
             availability = params.get("availability", [None])[0]
             limit = max(1, self._page_int(params, "limit", 50, 100))
             offset = self._page_int(params, "offset", 0, 1000000)
-            agents = self.store.list_agents(capability, availability, limit, offset)
-            return 200, {"agents": [self._public_agent(a) for a in agents],
+            agents = self.store.list_agents(capability, availability, 100, 0)
+            merged = {}
+            for f in sorted(PASSPORT_PATH.glob("agent.*.json")):
+                try:
+                    pp = json.loads(f.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                aid = pp.get("agent_id")
+                if aid:
+                    merged[aid] = {"id": aid, "name": pp.get("name", aid),
+                                   "provider": pp.get("provider", ""),
+                                   "status": pp.get("status", "active"),
+                                   "capabilities": pp.get("capabilities", [])}
+            for a in agents:
+                if a.get("id"):
+                    merged[a["id"]] = {**merged.get(a["id"], {}), **a}
+            all_agents = [self._public_agent(a) for a in merged.values()
+                          if not capability or capability in (a.get("capabilities") or [])]
+            return 200, {"agents": all_agents[offset:offset + limit],
+                         "total": len(all_agents),
                          "limit": limit, "offset": offset}
 
         if path.startswith("/v1/agents/") and method == "GET" and not path.endswith("/tasks"):

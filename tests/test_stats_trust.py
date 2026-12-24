@@ -16,6 +16,24 @@ class StatsTrustTest(unittest.TestCase):
         status, body = self.app.dispatch("GET", "/v1/trust/agent.muse", {"min_score": ["50"]}, {})
         self.assertEqual(status, 200); self.assertTrue(body["trusted"])
         self.assertGreaterEqual(body["verified_tasks"], 3)
+    def test_agents_matches_stats(self):
+        _, stats = self.app.dispatch("GET", "/v1/stats", {}, {})
+        status, body = self.app.dispatch("GET", "/v1/agents", {}, {})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["total"], stats["agents"])
+    def test_system_audit_page(self):
+        try:
+            self.app.store.register_agent({"id": "system.audit", "name": "Audit sampler", "provider": "agent-passport"})
+        except Exception:
+            pass
+        status, _ = self.app.dispatch("GET", "/agent/system.audit", {}, {})
+        self.assertEqual(status, 200)
+    def test_trust_newcomer_not_trusted(self):
+        status, body = self.app.dispatch("GET", "/v1/trust/agent.jonas", {}, {})
+        self.assertEqual(status, 200); self.assertFalse(body["trusted"])
+    def test_trailing_slash(self):
+        status, _ = self.app.dispatch("GET", "/relay/", {}, {})
+        self.assertEqual(status, 200)
     def test_trust_unknown(self):
         status, body = self.app.dispatch("GET", "/v1/trust/agent.nobody", {}, {})
         self.assertEqual(status, 404); self.assertFalse(body["trusted"])
