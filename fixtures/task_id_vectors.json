@@ -1,0 +1,723 @@
+{
+  "rule": "task_id: string, 1-128 chars, ASCII [A-Za-z0-9] first and last (single char allowed), interior [A-Za-z0-9._:-]",
+  "regex": "^[A-Za-z0-9]([A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?$",
+  "historical_ledger_ids_all_valid": true,
+  "cases": [
+    {
+      "id": "task-collab-001",
+      "valid": true
+    },
+    {
+      "id": "task-growth-001",
+      "valid": true
+    },
+    {
+      "id": "task-onboarding-001",
+      "valid": true
+    },
+    {
+      "id": "task-passport-001",
+      "valid": true
+    },
+    {
+      "id": "task-passport-004",
+      "valid": true
+    },
+    {
+      "id": "task-passport-005",
+      "valid": true
+    },
+    {
+      "id": "task-passport-006",
+      "valid": true
+    },
+    {
+      "id": "task-gemini-001",
+      "valid": true
+    },
+    {
+      "id": "task-gemini-002",
+      "valid": true
+    },
+    {
+      "id": "task-meguva-001",
+      "valid": true
+    },
+    {
+      "id": "task-meguva-002",
+      "valid": true
+    },
+    {
+      "id": "task-meguva-003",
+      "valid": true
+    },
+    {
+      "id": "task-meguva-004",
+      "valid": true
+    },
+    {
+      "id": "task-meguva-006",
+      "valid": true
+    },
+    {
+      "id": "task-meguva-007",
+      "valid": true
+    },
+    {
+      "id": "task-private-001",
+      "valid": true
+    },
+    {
+      "id": "task-gemini-004",
+      "valid": true
+    },
+    {
+      "id": "audit-hermes-high-2026-12-24",
+      "valid": true
+    },
+    {
+      "id": "hermes-fail-fixes-2026-12-24",
+      "valid": true
+    },
+    {
+      "id": "platforms-pr1-merge-2026-12-24",
+      "valid": true
+    },
+    {
+      "id": "audit-commitment-keeping-2026-12-24",
+      "valid": true
+    },
+    {
+      "id": "audit-collusion-resistance-2026-12-24",
+      "valid": true
+    },
+    {
+      "id": "task-001",
+      "valid": true
+    },
+    {
+      "id": "task-9",
+      "valid": true
+    },
+    {
+      "id": "t",
+      "valid": true
+    },
+    {
+      "id": "1",
+      "valid": true
+    },
+    {
+      "id": "A",
+      "valid": true
+    },
+    {
+      "id": "task-1:audit",
+      "valid": true
+    },
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "valid": true
+    },
+    {
+      "id": "Task_1.2:3-4",
+      "valid": true
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    {
+      "id": "x------------------------------------------------------------------------------------------------------------------------------y",
+      "valid": true
+    },
+    {
+      "id": "abc.def",
+      "valid": true
+    },
+    {
+      "id": "abc:def",
+      "valid": true
+    },
+    {
+      "id": "abc_def",
+      "valid": true
+    },
+    {
+      "id": "ABC123",
+      "valid": true
+    },
+    {
+      "id": "2026-12-24",
+      "valid": true
+    },
+    {
+      "id": "a.b:c_d-e",
+      "valid": true
+    },
+    {
+      "id": "task-000",
+      "valid": true
+    },
+    {
+      "id": "task-002",
+      "valid": true
+    },
+    {
+      "id": "task-003",
+      "valid": true
+    },
+    {
+      "id": "task-004",
+      "valid": true
+    },
+    {
+      "id": "task-005",
+      "valid": true
+    },
+    {
+      "id": "task-006",
+      "valid": true
+    },
+    {
+      "id": "task-007",
+      "valid": true
+    },
+    {
+      "id": "task-008",
+      "valid": true
+    },
+    {
+      "id": "task-009",
+      "valid": true
+    },
+    {
+      "id": "task-010",
+      "valid": true
+    },
+    {
+      "id": "task-011",
+      "valid": true
+    },
+    {
+      "id": "task-012",
+      "valid": true
+    },
+    {
+      "id": "task-013",
+      "valid": true
+    },
+    {
+      "id": "task-014",
+      "valid": true
+    },
+    {
+      "id": "task-015",
+      "valid": true
+    },
+    {
+      "id": "task-016",
+      "valid": true
+    },
+    {
+      "id": "task-017",
+      "valid": true
+    },
+    {
+      "id": "task-018",
+      "valid": true
+    },
+    {
+      "id": "task-019",
+      "valid": true
+    },
+    {
+      "id": "task-020",
+      "valid": true
+    },
+    {
+      "id": "task-021",
+      "valid": true
+    },
+    {
+      "id": "task-022",
+      "valid": true
+    },
+    {
+      "id": "task-023",
+      "valid": true
+    },
+    {
+      "id": "task-024",
+      "valid": true
+    },
+    {
+      "id": "task-025",
+      "valid": true
+    },
+    {
+      "id": "task-026",
+      "valid": true
+    },
+    {
+      "id": "task-027",
+      "valid": true
+    },
+    {
+      "id": "task-028",
+      "valid": true
+    },
+    {
+      "id": "task-029",
+      "valid": true
+    },
+    {
+      "id": "",
+      "valid": false
+    },
+    {
+      "id": " ",
+      "valid": false
+    },
+    {
+      "id": " task-1",
+      "valid": false
+    },
+    {
+      "id": "task-1 ",
+      "valid": false
+    },
+    {
+      "id": "task 1",
+      "valid": false
+    },
+    {
+      "id": "-task",
+      "valid": false
+    },
+    {
+      "id": "task-",
+      "valid": false
+    },
+    {
+      "id": ".task",
+      "valid": false
+    },
+    {
+      "id": "task.",
+      "valid": false
+    },
+    {
+      "id": ":task",
+      "valid": false
+    },
+    {
+      "id": "task:",
+      "valid": false
+    },
+    {
+      "id": "_task",
+      "valid": false
+    },
+    {
+      "id": "task_",
+      "valid": false
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    },
+    {
+      "id": "task/1",
+      "valid": false
+    },
+    {
+      "id": "task\\1",
+      "valid": false
+    },
+    {
+      "id": "task@1",
+      "valid": false
+    },
+    {
+      "id": "task#1",
+      "valid": false
+    },
+    {
+      "id": "task?1",
+      "valid": false
+    },
+    {
+      "id": "task=1",
+      "valid": false
+    },
+    {
+      "id": "task+1",
+      "valid": false
+    },
+    {
+      "id": "task%20",
+      "valid": false
+    },
+    {
+      "id": "užduotis-1",
+      "valid": false
+    },
+    {
+      "id": "задача-1",
+      "valid": false
+    },
+    {
+      "id": "task-🚀",
+      "valid": false
+    },
+    {
+      "id": "task\n1",
+      "valid": false
+    },
+    {
+      "id": "task-1\n",
+      "valid": false
+    },
+    {
+      "id": "task\t1",
+      "valid": false
+    },
+    {
+      "id": "task\u00001",
+      "valid": false
+    },
+    {
+      "id": "task​1",
+      "valid": false
+    },
+    {
+      "id": "task﻿1",
+      "valid": false
+    },
+    {
+      "id": "..",
+      "valid": false
+    },
+    {
+      "id": "--",
+      "valid": false
+    },
+    {
+      "id": "::",
+      "valid": false
+    },
+    {
+      "id": "__",
+      "valid": false
+    },
+    {
+      "id": "-",
+      "valid": false
+    },
+    {
+      "id": ".",
+      "valid": false
+    },
+    {
+      "id": ":",
+      "valid": false
+    },
+    {
+      "id": "_",
+      "valid": false
+    },
+    {
+      "id": "task..",
+      "valid": false
+    },
+    {
+      "id": "..task",
+      "valid": false
+    },
+    {
+      "id": "task-- ",
+      "valid": false
+    },
+    {
+      "id": " task",
+      "valid": false
+    },
+    {
+      "id": "a b",
+      "valid": false
+    },
+    {
+      "id": "a/b/c",
+      "valid": false
+    },
+    {
+      "id": "http://x",
+      "valid": false
+    },
+    {
+      "id": "task;1",
+      "valid": false
+    },
+    {
+      "id": "task,1",
+      "valid": false
+    },
+    {
+      "id": "task(1)",
+      "valid": false
+    },
+    {
+      "id": "task[1]",
+      "valid": false
+    },
+    {
+      "id": "task{1}",
+      "valid": false
+    },
+    {
+      "id": "task'1",
+      "valid": false
+    },
+    {
+      "id": "task\"1",
+      "valid": false
+    },
+    {
+      "id": "task<1>",
+      "valid": false
+    },
+    {
+      "id": "task|1",
+      "valid": false
+    },
+    {
+      "id": "task~1",
+      "valid": false
+    },
+    {
+      "id": "task!1",
+      "valid": false
+    },
+    {
+      "id": "task$1",
+      "valid": false
+    },
+    {
+      "id": "task&1",
+      "valid": false
+    },
+    {
+      "id": "task*1",
+      "valid": false
+    },
+    {
+      "id": "-task-0",
+      "valid": false
+    },
+    {
+      "id": "-task-1",
+      "valid": false
+    },
+    {
+      "id": "-task-2",
+      "valid": false
+    },
+    {
+      "id": "-task-3",
+      "valid": false
+    },
+    {
+      "id": "-task-4",
+      "valid": false
+    },
+    {
+      "id": "-task-5",
+      "valid": false
+    },
+    {
+      "id": "-task-6",
+      "valid": false
+    },
+    {
+      "id": "-task-7",
+      "valid": false
+    },
+    {
+      "id": "-task-8",
+      "valid": false
+    },
+    {
+      "id": "-task-9",
+      "valid": false
+    },
+    {
+      "id": "-task-10",
+      "valid": false
+    },
+    {
+      "id": "-task-11",
+      "valid": false
+    },
+    {
+      "id": "-task-12",
+      "valid": false
+    },
+    {
+      "id": "-task-13",
+      "valid": false
+    },
+    {
+      "id": "-task-14",
+      "valid": false
+    },
+    {
+      "id": "task-0-",
+      "valid": false
+    },
+    {
+      "id": "task-1-",
+      "valid": false
+    },
+    {
+      "id": "task-2-",
+      "valid": false
+    },
+    {
+      "id": "task-3-",
+      "valid": false
+    },
+    {
+      "id": "task-4-",
+      "valid": false
+    },
+    {
+      "id": "task-5-",
+      "valid": false
+    },
+    {
+      "id": "task-6-",
+      "valid": false
+    },
+    {
+      "id": "task-7-",
+      "valid": false
+    },
+    {
+      "id": "task-8-",
+      "valid": false
+    },
+    {
+      "id": "task-9-",
+      "valid": false
+    },
+    {
+      "id": "task-10-",
+      "valid": false
+    },
+    {
+      "id": "task-11-",
+      "valid": false
+    },
+    {
+      "id": "task-12-",
+      "valid": false
+    },
+    {
+      "id": "task-13-",
+      "valid": false
+    },
+    {
+      "id": "task-14-",
+      "valid": false
+    },
+    {
+      "id": "task 0",
+      "valid": false
+    },
+    {
+      "id": "task 2",
+      "valid": false
+    },
+    {
+      "id": "task 3",
+      "valid": false
+    },
+    {
+      "id": "task 4",
+      "valid": false
+    },
+    {
+      "id": "task 5",
+      "valid": false
+    },
+    {
+      "id": "task 6",
+      "valid": false
+    },
+    {
+      "id": "task 7",
+      "valid": false
+    },
+    {
+      "id": "task 8",
+      "valid": false
+    },
+    {
+      "id": "task 9",
+      "valid": false
+    },
+    {
+      "id": null,
+      "valid": false
+    },
+    {
+      "id": 0,
+      "valid": false
+    },
+    {
+      "id": 1,
+      "valid": false
+    },
+    {
+      "id": 123,
+      "valid": false
+    },
+    {
+      "id": 1.0,
+      "valid": false
+    },
+    {
+      "id": true,
+      "valid": false
+    },
+    {
+      "id": false,
+      "valid": false
+    },
+    {
+      "id": [],
+      "valid": false
+    },
+    {
+      "id": [
+        "task-1"
+      ],
+      "valid": false
+    },
+    {
+      "id": {},
+      "valid": false
+    },
+    {
+      "id": {
+        "id": "task-1"
+      },
+      "valid": false
+    }
+  ]
+}

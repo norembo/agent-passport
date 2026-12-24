@@ -30,6 +30,22 @@ def _valid_agent_id(agent_id):
         AGENT_ID_RE.fullmatch(agent_id))
 
 
+# Canonical task_id grammar, shared with sdk/python/vap.py and
+# validator/go/main.go (fixtures/task_id_vectors.json pins all three):
+# a string of 1-128 chars, ASCII alphanumeric first/last, interior
+# [A-Za-z0-9._:-]. Without it, append_outcome accepted None/123/""/list
+# and dedup equality made 1 == True == 1.0 the same task while "1"
+# was a different one. Legacy entries already in a ledger are NOT
+# re-validated on load (verify_chain untouched), so history cannot
+# break; only new appends are checked.
+TASK_ID_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?")
+
+
+def _valid_task_id(task_id):
+    return isinstance(task_id, str) and bool(
+        TASK_ID_RE.fullmatch(task_id))
+
+
 # Canonical identity form for self-verdict comparison, matching
 # server/layers.py _canonical_id (confusables included) and the
 # ASCII fold in server/relay.py / sdk/python/vap.py: NFKD, combining
@@ -1757,6 +1773,9 @@ class Ledger:
                        complexity=1, on_time=None, quality=None,
                        evidence=None, timestamp=None):
         """Vienintelis būdas įrašyti rezultatą. Anti-gaming taisyklės čia."""
+        if not _valid_task_id(task_id):
+            raise ValueError("invalid_input: task_id formatas: 1-128 ASCII "
+                             "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
         if outcome not in OUTCOMES:
             raise ValueError(f"outcome turi būti vienas iš {OUTCOMES}")
         if not _valid_agent_id(worker):
@@ -1789,9 +1808,10 @@ class Ledger:
         msg.from = tikrintojas, msg.to = vykdytojas."""
         if msg.get("protocol") != "VAP" or msg.get("type") != "result.verify":
             raise ValueError("reikia VAP result.verify žinutės")
-        task = msg.get("task") or {}
-        if not task.get("id"):
-            raise ValueError("result.verify reikia task.id")
+        task = msg.get("task")
+        if not isinstance(task, dict) or not _valid_task_id(task.get("id")):
+            raise ValueError("invalid_input: task.id formatas: 1-128 ASCII "
+                             "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
         outcome = "verified" if msg.get("verified") is True \
             else "verification_rejected"
         return self.append_outcome(
@@ -2015,7 +2035,17 @@ def scoped_reputation(entries, agent_id, passports=None, now=None):
 def issue_delegation(issuer, delegate, capability, task_id, expires_at,
                      private_key_pem):
     """Short-lived signed delegation: 'agent.A allows agent.B to do only
-    <capability> for <task_id> until <expires_at>'."""
+    <capability> for <task_id> until <expires_at>'.
+
+    task_id must satisfy the canonical grammar (_valid_task_id), same
+    as ledger appends: without it a token could be issued for
+    None/123/True/"" and dedup equality would conflate 1 == True ==
+    1.0 while "1" stayed a different task. Only issuance is checked;
+    verify_delegation is untouched, so already-issued tokens keep
+    verifying exactly as before."""
+    if not _valid_task_id(task_id):
+        raise ValueError("invalid_input: task_id formatas: 1-128 ASCII "
+                         "[A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
     import base64
     from cryptography.hazmat.primitives import serialization
     token = {"type": "delegation", "issuer": issuer, "delegate": delegate,
@@ -2076,8 +2106,22 @@ def slash_verifier(ledger, original_entry, auditor, reason, timestamp=None):
     if not isinstance(original_entry.get("task_id"), str) \
             or not original_entry.get("verifier"):
         raise ValueError("original entry needs task_id and verifier")
+    # The derived id must satisfy the same canonical grammar as every
+    # other task_id: _append bypasses append_outcome's check, so
+    # without this a valid 123-128 char id would mint a >128 char
+    # derived id (122 + len(":audit") == 128 is the last valid one).
+    # Reject rather than truncate: a capped id could collide with a
+    # different task sharing the prefix. Nothing is appended.
+    derived_task_id = original_entry["task_id"] + ":audit"
+    if not _valid_task_id(derived_task_id):
+        raise ValueError(
+            "invalid_input: derived task_id "
+            f"{derived_task_id!r} violates the canonical task_id "
+            "grammar (1-128 ASCII [A-Za-z0-9._:-], first/last "
+            "alphanumeric); the ':audit' suffix needs 6 chars of "
+            "headroom, so only task_ids up to 122 chars can be slashed")
     return ledger._append({
-        "type": "task_outcome", "task_id": original_entry["task_id"] + ":audit",
+        "type": "task_outcome", "task_id": derived_task_id,
         "worker": original_entry["verifier"], "verifier": auditor,
         "action": "verifier_slashing", "outcome": "verification_rejected",
         "complexity": original_entry.get("complexity") or 1,

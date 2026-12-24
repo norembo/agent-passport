@@ -65,7 +65,18 @@ var transitions = map[string]map[string]string{
 var (
 	versionRe = regexp.MustCompile(`^1\.[0-9]+$`)
 	agentRe   = regexp.MustCompile(`^agent\.[a-z0-9_-]+$`)
+	// Canonical task.id grammar, shared with sdk/python/vap.py and
+	// passport/passport.py (fixtures/task_id_vectors.json pins all
+	// three): a string of 1-128 chars, ASCII alphanumeric first/last,
+	// interior [A-Za-z0-9._:-]. \A...\z (not ^...$) so a trailing
+	// newline is rejected exactly as Python fullmatch rejects it.
+	taskIDRe = regexp.MustCompile(`\A[A-Za-z0-9]([A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?\z`)
 )
+
+func validTaskID(v interface{}) bool {
+	s, ok := v.(string)
+	return ok && taskIDRe.MatchString(s)
+}
 
 type message = map[string]interface{}
 
@@ -138,11 +149,16 @@ func validate(msg message) (errors []string, warnings []string) {
 			errors = append(errors, f+" formatas: agent.<vardas>")
 		}
 	}
+	task := mapField(msg, "task")
 	if t == "task.offer" || t == "task.publish" {
-		task := mapField(msg, "task")
-		if !truthy(task["id"]) || !truthy(task["action"]) {
+		if !validTaskID(task["id"]) {
+			errors = append(errors, "invalid_input: task.id formatas: 1-128 ASCII [A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
+		}
+		if !truthy(task["action"]) {
 			errors = append(errors, "task reikia id ir action")
 		}
+	} else if raw, present := task["id"]; present && !validTaskID(raw) {
+		errors = append(errors, "invalid_input: task.id formatas: 1-128 ASCII [A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
 	}
 	if t == "agent.register" {
 		errors = append(errors, validateAgent(mapField(msg, "agent"))...)
@@ -229,11 +245,10 @@ func newTaskBoard() *taskBoard {
 
 func (b *taskBoard) apply(msg message) error {
 	task := mapField(msg, "task")
-	if raw, present := task["id"]; present && raw != nil {
-		if _, isString := raw.(string); !isString {
-			// A numeric/object id must not silently skip the state check.
-			return fmt.Errorf("invalid_input: task.id turi būti tekstas")
-		}
+	if raw, present := task["id"]; present && !validTaskID(raw) {
+		// A numeric/object/empty id must not silently skip the state
+		// check, and must agree with the Python TaskBoard exactly.
+		return fmt.Errorf("invalid_input: task.id formatas: 1-128 ASCII [A-Za-z0-9._:-], pirmas/paskutinis alfanumerinis")
 	}
 	id := strField(task, "id")
 	if id == "" {
