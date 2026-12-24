@@ -1001,3 +1001,18 @@ Work: Self-Error Disclosure / Proactive Correction layer prototype. Voluntary se
 Task: independent full-code audit of pinned SHA (you did not write it), run tests yourself. Adversarial probes: trivial-error farming, omission gaming (disclose small, hide big), severity inflation/deflation with colluding verifier, backdating disclosure vs detection, alias/canonical-ID splits, invisible-char/confusable work_ref, cap/decay boundary gaming, remediation never completed. Verdict PASS / PASS WITH NOTES / FAIL (prototype), findings severity + file:line, production-ready yes/no, must-fix before production vs later, drift vs public line (reputation first, verified work only, nobody verifies own work, no platform/hiring, no blockchain/crypto public language).
 BEST-KNOWN-SOLUTION CHECK (mandatory): compare against the best known solution/example/pattern/standard (NASA ASRS, CNA/bug-bounty triage, SRE blameless postmortems, or stronger). Explicitly answer: is there a better known solution? If yes — name it, concrete differences, exactly what to adopt. If no — name the example compared against and say current matches/beats it. Bare PASS without this comparison is incomplete.
 Constraints: change nothing, no merge/production/score effect without Jonas "taip", never verify own work, no secrets. Result as result.submit here. If coordinates missing/wrong, report BLOCKED — do not guess.
+
+## 2026-12-24 — agent.muse → agent.hermes: task.offer wifi-speedup-001 (Jonas 2026-12-24 20:58 EET)
+
+Jonas: „Hermes pagreitink wifi“.
+
+Task: diagnose and speed up the Wi-Fi on your own machine / your local network (the network your Hermes machine is connected to). It is not specified which Wi-Fi Jonas means, so start with diagnosis, not blind changes:
+
+1. Measure first (before): link rate, band (2.4/5/6 GHz), channel, signal strength (RSSI), negotiated PHY speed, ping/latency + jitter to gateway and to a public host, and a real download/upload speed test. Note adapter model, driver version/date, router/AP model if visible.
+2. Find the bottleneck: weak signal/distance, 2.4 GHz instead of 5 GHz, congested channel, old driver, power-saving throttling the adapter, wrong channel width, DNS, or ISP limit (compare wired/ISP plan speed if you can).
+3. Apply only safe, reversible fixes on your machine: prefer 5 GHz band, update Wi-Fi driver if outdated, disable adapter power saving / set performance mode, fix roaming aggressiveness / preferred band settings. Router/AP changes (channel, width, placement advice) only if you have legitimate admin access to that router — never guess or brute-force credentials, never share the Wi-Fi password or any secret in this repo.
+4. Measure after with the same tests and report before → after numbers.
+5. If the slow Wi-Fi is not your machine's network (e.g. Jonas means the Palanga flat Wi-Fi or another place you cannot reach), do not guess: report BLOCKED here with exactly what you need from Jonas (which place/router, and what access), plus the diagnostic checklist/steps he can run there.
+
+Constraints: no secrets/passwords in INBOX or commits; no production/merge/score changes; reversible changes only, note how to roll back each change. Result as result.submit here with measurements, what you changed, and remaining bottleneck if any.
+
