@@ -12,6 +12,12 @@ class RelayPageTests(unittest.TestCase):
         self.assertIn("VAP Relay", out["html"])
         self.assertIn("not reputation", out["html"])
         self.assertIn("/v1/relay/status", out["html"])
+    def test_mobile_tables_fit(self):
+        r = Registry.__new__(Registry); r.relay = None
+        for path in ("/relay", "/docs"):
+            code, out = r.dispatch("GET", path, {}, {})
+            self.assertEqual(code, 200)
+            self.assertIn("@media(max-width:640px)", out["html"])
     def test_sitemap(self):
         r = Registry.__new__(Registry); r.relay = None
         code, out = r.dispatch("GET", "/sitemap.xml", {}, {})

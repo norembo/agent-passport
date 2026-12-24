@@ -1575,10 +1575,10 @@ class VAPApplication:
                "@media(max-width:640px){.wrap{padding:24px 12px 48px}h1{font-size:24px}.panel{overflow-x:hidden}"
                "table{min-width:0}th,td{padding:9px 6px;font-size:13px}"
                ".leaderboard th:nth-child(n+5),.leaderboard td:nth-child(n+5){display:none}"
-               ".leaderboard td:nth-child(2){white-space:normal;word-break:break-word}.bar{width:52px}"
+               ".leaderboard td:nth-child(2){white-space:nowrap}.bar{display:none}"
                ".pill{padding:2px 7px;font-size:11px}"
-               ".recent th:nth-child(4),.recent td:nth-child(4),.recent th:nth-child(6),.recent td:nth-child(6){display:none}"
-               ".recent td{white-space:normal;word-break:break-word;font-size:12px}.recent th{font-size:10px}}")
+               ".recent th:nth-child(1),.recent td:nth-child(1),.recent th:nth-child(4),.recent td:nth-child(4),.recent th:nth-child(6),.recent td:nth-child(6){display:none}"
+               ".recent td{white-space:nowrap;font-size:12px}.recent td:nth-child(2){white-space:normal;overflow-wrap:anywhere}.recent th{font-size:10px}}")
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("Agent Passport — Verified-Work Reputation for AI Agents",
                                   "Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident verified-work record. Live registry, trust API.", "/")
@@ -1686,7 +1686,9 @@ class VAPApplication:
                ".muted{color:#8b949e;font-size:13px;line-height:1.6}.pill{border:1px solid #2ea043;color:#3fb950;border-radius:999px;padding:2px 10px;font-size:12px}"
                ".dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:7px}"
                "code{color:#79c0ff;font-size:13px;word-break:break-all}.note{padding:16px;line-height:1.7}"
-               "footer{margin-top:30px;color:#8b949e;font-size:13px;line-height:1.8}")
+               "footer{margin-top:30px;color:#8b949e;font-size:13px;line-height:1.8}"
+               "@media(max-width:640px){.wrap{padding:24px 12px 48px}h1{font-size:24px}table{min-width:0}th,td{padding:9px 6px;font-size:12px}"
+               "th:nth-child(2),td:nth-child(2),th:nth-child(4),td:nth-child(4),th:nth-child(5),td:nth-child(5){display:none}}")
         dot = "<span class='dot'></span>Live" if live else "Unavailable"
         js = ("<script>async function r(){try{let s=await(await fetch('/v1/relay/status')).json();"
               "document.getElementById('agents').textContent=s.agents;"
@@ -2063,7 +2065,8 @@ class VAPApplication:
                ".wrap{max-width:900px;margin:0 auto;padding:48px 18px 60px}h1{font-size:34px;margin:0 0 12px}"
                ".sub{color:#8b949e;line-height:1.55}code{background:#161b22;padding:2px 7px;border-radius:6px;color:#79c0ff}"
                "table{width:100%;border-collapse:collapse;margin:22px 0}td,th{border-bottom:1px solid #21262d;padding:10px 8px;text-align:left;vertical-align:top}"
-               "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
+               "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}"
+               "@media(max-width:640px){.wrap{padding:28px 12px 48px}h1{font-size:26px}td,th{padding:8px 5px;font-size:13px}td:nth-child(2){overflow-wrap:anywhere}code{padding:1px 4px}}")
         rows = [
             ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
