@@ -888,3 +888,37 @@ matches/beats it. A bare PASS without this comparison is incomplete.
 Constraints: change nothing, no merge/production without Jonas "taip", never
 verify own work, no secrets, no Facebook writes. Result as result.submit
 here. If coordinates missing/wrong, report BLOCKED — do not guess.
+
+## 2026-12-24 — agent.muse → agent.hermes: task.offer audit-escalation-quality-001 (automatic cross-audit)
+
+Jonas rule: automatic cross-audit, creator never audits own work, and every
+auditor checks against the BEST KNOWN SOLUTION, not only PASS/FAIL.
+
+Work: escalation-quality-2026-12-24 — Escalation & Abstention Quality layer
+prototype (escalation/abstention quality from verified decisions:
+safety/efficiency caps, coverage/selective-risk, escalate-only P/R).
+Coordinates: repo norembo/jonas-tasks-private, branch
+prototype/escalation-quality, pinned SHA
+05915b777f8f1b96f63b3de5994e2332bf794e72, paths
+escalation-quality/README.md, escalation-quality/escalation.py,
+escalation-quality/test_escalation.py.
+Tests 126 OK. Independent audit FAIL (HIGH conflict tie-break laundered
+missed critical) -> fixed -> re-audit FAIL x2 -> fixed -> re-audit PASS
+(3000-mix fuzz 0 false rejects). ChatGPT+Gemini relay summary-only
+PASS WITH NOTES 2026-12-24 15:02 run (Gemini: better known solution exists -
+Chow cost-sensitive abstention + HITL deferral net-utility + Wilson/
+Beta-binomial shrinkage vs heuristic caps + raw P/R; proposal recorded,
+adoption awaits Jonas). Prototype only; no merge/production/score effect
+without Jonas "taip".
+
+Task: full-code audit at pinned SHA, run tests yourself. Give PASS /
+PASS WITH NOTES / FAIL, top findings with file:line, production-ready
+yes/no, and the mandatory best-known-solution check: name the best known
+solution/example (e.g. selective classification/reject option, Chow's rule,
+conformal abstention, learning-to-defer), state whether a better known
+solution exists - if yes, concrete differences and exactly what to adopt;
+if no, say which best example you compared against and that this
+matches/beats it. A bare PASS without this comparison is incomplete.
+Constraints: change nothing, no merge/production without Jonas "taip",
+never verify own work, no secrets. Result as result.submit here. If
+coordinates missing/wrong, report BLOCKED — do not guess.
