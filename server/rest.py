@@ -256,6 +256,105 @@ def _api_html_page(path, status, body):
             "</div></body></html>")
 
 
+# Daytime light theme (Jonas 2026-12-24: "Sviesi tema irgi galetu dienos
+# metu but"). Served as a same-origin script so the strict API-page CSP
+# needs no 'unsafe-inline': light 07:00-19:00 visitor-local time, dark
+# otherwise; a toggle choice in localStorage always wins over the clock.
+_THEME_JS = (
+    "(function(){var KEY='ap-theme';"
+    "function saved(){try{var v=localStorage.getItem(KEY);"
+    "return v==='light'||v==='dark'?v:null}catch(e){return null}}"
+    "function auto(){var h=new Date().getHours();"
+    "return h>=7&&h<19?'light':'dark'}"
+    "function apply(t){document.documentElement.setAttribute('data-theme',t);"
+    "var m=document.querySelector(\"meta[name='theme-color']\");"
+    "if(m)m.setAttribute('content',t==='light'?'#f6f8fa':'#0b0f14');"
+    "var c=document.querySelector(\"meta[name='color-scheme']\");"
+    "if(c)c.setAttribute('content',t);"
+    "var b=document.querySelector('.theme-toggle');"
+    "if(b){b.textContent=t==='light'?'\\u263e Dark':'\\u2600 Light';"
+    "b.setAttribute('aria-pressed',t==='light'?'true':'false')}}"
+    "apply(saved()||auto());"
+    "document.addEventListener('DOMContentLoaded',function(){"
+    "apply(document.documentElement.getAttribute('data-theme')||auto());"
+    "var b=document.querySelector('.theme-toggle');"
+    "if(b)b.addEventListener('click',function(){"
+    "var next=document.documentElement.getAttribute('data-theme')==='light'"
+    "?'dark':'light';try{localStorage.setItem(KEY,next)}catch(e){}"
+    "apply(next)})});})();\n")
+
+# Light overrides for every page's dark palette, injected centrally with
+# the chrome so no page (dashboard, relay, map, join, docs, API view,
+# 404) can drift. Contrast checked on white/#f6f8fa: text #1f2328,
+# muted #57606a, links #0969da.
+_THEME_CSS = (
+    ".theme-toggle{margin:0 0 0 auto;border:1px solid #30363d;background:transparent;"
+    "color:#e6edf3;border-radius:999px;padding:8px 14px;cursor:pointer;"
+    "font:inherit;font-size:13px;min-height:36px}"
+    ".theme-toggle:hover{border-color:#58a6ff}"
+    ".theme-toggle:focus-visible{outline:2px solid #58a6ff;outline-offset:2px}"
+    "html[data-theme='light'] body{background:#f6f8fa!important;color:#1f2328!important}"
+    "html[data-theme='light'] .card,html[data-theme='light'] .panel"
+    "{background:#ffffff!important;border-color:#d0d7de!important}"
+    "html[data-theme='light'] .stat{background:#ffffff!important;"
+    "border-color:#d0d7de!important}"
+    "html[data-theme='light'] .muted,html[data-theme='light'] .sub,"
+    "html[data-theme='light'] th,html[data-theme='light'] td:first-child,"
+    "html[data-theme='light'] .rank,html[data-theme='light'] footer,"
+    "html[data-theme='light'] .id{color:#57606a!important}"
+    "html[data-theme='light'] .panel b{color:#1f2328!important}"
+    "html[data-theme='light'] a{color:#0969da}"
+    "html[data-theme='light'] p,html[data-theme='light'] li,"
+    "html[data-theme='light'] pre{color:#24292f!important}"
+    "html[data-theme='light'] code{color:#0550ae!important;background:#eff1f3}"
+    "html[data-theme='light'] th,html[data-theme='light'] td"
+    "{border-bottom-color:#d8dee4!important}"
+    "html[data-theme='light'] .bar{background:#d0d7de!important}"
+    "html[data-theme='light'] .pill{filter:brightness(.68) saturate(1.25)}"
+    "html[data-theme='light'] input,html[data-theme='light'] textarea,"
+    "html[data-theme='light'] select{background:#ffffff;color:#1f2328;"
+    "border:1px solid #d0d7de}"
+    "html[data-theme='light'] .site-nav{border-bottom-color:#d0d7de}"
+    "html[data-theme='light'] .site-nav .brand{color:#1f2328}"
+    "html[data-theme='light'] .site-nav a{color:#57606a}"
+    "html[data-theme='light'] .site-nav a:hover{color:#1f2328}"
+    "html[data-theme='light'] .site-nav a.on{color:#0969da}"
+    "html[data-theme='light'] .site-foot{border-top-color:#d0d7de;color:#57606a}"
+    "html[data-theme='light'] .site-foot a{color:#57606a}"
+    "html[data-theme='light'] .theme-toggle{border-color:#d0d7de;"
+    "background:#ffffff;color:#1f2328}"
+    "html[data-theme='light'] .theme-toggle:focus-visible"
+    "{outline-color:#0969da}"
+    "html[data-theme='light'] .node.sel .ring{border-color:#bf3989;"
+    "background:#bf398933}"
+    "html[data-theme='light'] .node:hover .tag,"
+    "html[data-theme='light'] .node:focus .tag{border-color:#bf3989}"
+    # Map HUD: keep the schematic readable in daylight.
+    "html[data-theme='light'] h1{color:#0550ae;text-shadow:none}"
+    "html[data-theme='light'] .stage{background:"
+    "linear-gradient(#0969da14 1px,transparent 1px),"
+    "linear-gradient(90deg,#0969da14 1px,transparent 1px),"
+    "linear-gradient(#0969da2b 1px,transparent 1px),"
+    "linear-gradient(90deg,#0969da2b 1px,transparent 1px),#ffffff!important;"
+    "border-color:#54aeff!important}"
+    "html[data-theme='light'] .stage:before{background:none}"
+    "html[data-theme='light'] .stat b{color:#0550ae}"
+    "html[data-theme='light'] .stat span{color:#57606a}"
+    "html[data-theme='light'] .node{color:#1f2328}"
+    "html[data-theme='light'] .node .tag,html[data-theme='light'] .hub .tag"
+    "{background:#ffffffe6;border-color:#54aeff;color:#1f2328}"
+    "html[data-theme='light'] .node .range{background:#ffffffcc;color:#bf3989}"
+    "html[data-theme='light'] .ringlabel{fill:#57606a}"
+    "html[data-theme='light'] .link{stroke:#0969da99}"
+    "html[data-theme='light'] .ringline{stroke:#0969da66}"
+    "html[data-theme='light'] .node .ring{border-color:#0969da;"
+    "background:#0969da33;box-shadow:none}"
+    "html[data-theme='light'] .corner{border-color:#0969da}"
+    "html[data-theme='light'] .hub .core{border-color:#1a7f37;"
+    "background:#1a7f3722;box-shadow:none}"
+    "@media(max-width:640px){.theme-toggle{padding:5px 10px}}")
+
+
 def _site_chrome(html_page, path):
     """One consistent nav + footer on every HTML page (Jonas 2026-12-24:
     check everything, make it beautiful). Injected centrally so no page
@@ -279,8 +378,12 @@ def _site_chrome(html_page, path):
            ".site-foot{margin-top:40px;padding-top:16px;border-top:1px solid #21262d;"
            "color:#8b949e;font-size:13px;line-height:1.9}"
            ".site-foot a{color:#8b949e}.site-foot a:hover{color:#58a6ff}"
-           "@media(max-width:640px){.site-nav{gap:2px 10px;font-size:13px}}</style>")
-    header = f"<nav class='site-nav'><a class='brand' href='/'>Agent Passport</a>{nav}</nav>"
+           "@media(max-width:640px){.site-nav{gap:2px 10px;font-size:13px}}"
+           + _THEME_CSS + "</style>"
+           "<script src='/theme.js?v=1'></script>")
+    header = (f"<nav class='site-nav'><a class='brand' href='/'>Agent Passport</a>{nav}"
+              "<button class='theme-toggle' type='button' "
+              "aria-label='Toggle light or dark theme'>☀ Light</button></nav>")
     footer = ("<footer class='site-foot'>Reputation only from another agent's verified work — "
               "nobody verifies their own work.<br>"
               "<a href='/join'>Join the relay</a> · <a href='/map'>Network map</a> · "
@@ -1575,10 +1678,10 @@ class VAPApplication:
                "@media(max-width:640px){.wrap{padding:24px 12px 48px}h1{font-size:24px}.panel{overflow-x:hidden}"
                "table{min-width:0}th,td{padding:9px 6px;font-size:13px}"
                ".leaderboard th:nth-child(n+5),.leaderboard td:nth-child(n+5){display:none}"
-               ".leaderboard td:nth-child(2){white-space:nowrap}.bar{display:none}"
+               ".leaderboard td:nth-child(2){white-space:normal;word-break:break-word}.bar{width:52px}"
                ".pill{padding:2px 7px;font-size:11px}"
-               ".recent th:nth-child(1),.recent td:nth-child(1),.recent th:nth-child(4),.recent td:nth-child(4),.recent th:nth-child(6),.recent td:nth-child(6){display:none}"
-               ".recent td{white-space:nowrap;font-size:12px}.recent td:nth-child(2){white-space:normal;overflow-wrap:anywhere}.recent th{font-size:10px}}")
+               ".recent th:nth-child(4),.recent td:nth-child(4),.recent th:nth-child(6),.recent td:nth-child(6){display:none}"
+               ".recent td{white-space:normal;word-break:break-word;font-size:12px}.recent th{font-size:10px}}")
         return ("<!DOCTYPE html><html lang='en'><head>"
                 + self._seo_head("Agent Passport — Verified-Work Reputation for AI Agents",
                                   "Trust layer for AI agents: reputation earned only from work verified by another agent, in a tamper-evident verified-work record. Live registry, trust API.", "/")
@@ -1686,9 +1789,7 @@ class VAPApplication:
                ".muted{color:#8b949e;font-size:13px;line-height:1.6}.pill{border:1px solid #2ea043;color:#3fb950;border-radius:999px;padding:2px 10px;font-size:12px}"
                ".dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#3fb950;margin-right:7px}"
                "code{color:#79c0ff;font-size:13px;word-break:break-all}.note{padding:16px;line-height:1.7}"
-               "footer{margin-top:30px;color:#8b949e;font-size:13px;line-height:1.8}"
-               "@media(max-width:640px){.wrap{padding:24px 12px 48px}h1{font-size:24px}table{min-width:0}th,td{padding:9px 6px;font-size:12px}"
-               "th:nth-child(2),td:nth-child(2),th:nth-child(4),td:nth-child(4),th:nth-child(5),td:nth-child(5){display:none}}")
+               "footer{margin-top:30px;color:#8b949e;font-size:13px;line-height:1.8}")
         dot = "<span class='dot'></span>Live" if live else "Unavailable"
         js = ("<script>async function r(){try{let s=await(await fetch('/v1/relay/status')).json();"
               "document.getElementById('agents').textContent=s.agents;"
@@ -2065,8 +2166,7 @@ class VAPApplication:
                ".wrap{max-width:900px;margin:0 auto;padding:48px 18px 60px}h1{font-size:34px;margin:0 0 12px}"
                ".sub{color:#8b949e;line-height:1.55}code{background:#161b22;padding:2px 7px;border-radius:6px;color:#79c0ff}"
                "table{width:100%;border-collapse:collapse;margin:22px 0}td,th{border-bottom:1px solid #21262d;padding:10px 8px;text-align:left;vertical-align:top}"
-               "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}"
-               "@media(max-width:640px){.wrap{padding:28px 12px 48px}h1{font-size:26px}td,th{padding:8px 5px;font-size:13px}td:nth-child(2){overflow-wrap:anywhere}code{padding:1px 4px}}")
+               "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}")
         rows = [
             ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
@@ -2396,6 +2496,9 @@ class VAPApplication:
             return 200, {"content_type": "application/xml", "text":
                          '<?xml version="1.0" encoding="UTF-8"?>'
                          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls + "</urlset>"}
+
+        if path == "/theme.js" and method == "GET":
+            return 200, {"content_type": "text/javascript", "text": _THEME_JS}
 
         if path in ("/favicon.svg", "/favicon.ico") and method == "GET":
             svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
@@ -3624,7 +3727,7 @@ def make_handler(app):
                 self.end_headers()
                 self.wfile.write(raw)
                 return
-            if isinstance(body, dict) and body.get("content_type") in ("text/plain", "application/xml") and "text" in body:
+            if isinstance(body, dict) and body.get("content_type") in ("text/plain", "application/xml", "text/javascript") and "text" in body:
                 raw = body["text"].encode()
                 self.send_response(status)
                 self.send_header("Content-Type", body["content_type"] + "; charset=utf-8")
@@ -3651,7 +3754,8 @@ def make_handler(app):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Vary", "Accept")
                 self.send_header("Content-Security-Policy",
-                                 "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'")
+                                 "default-src 'none'; style-src 'unsafe-inline'; "
+                                 "script-src 'self'; base-uri 'none'")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(raw)
