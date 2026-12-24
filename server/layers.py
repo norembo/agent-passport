@@ -1058,9 +1058,32 @@ def verify_checkpoint(entries, checkpoint, signature_envelope,
     return (True, record_count, None) if ok else (False, 0, reason)
 
 
+def _basis_fields(checkpoint_verified, covered, total_records,
+                  checkpoint=None):
+    """Which records a display layer counts, stated plainly.
+
+    ``basis`` is "checkpoint-covered" only when a verified signed
+    checkpoint covers the counted prefix; otherwise the layer counts
+    nothing ("checkpoint-unverified", covers 0) and ``as_of`` is None
+    -- an unverified checkpoint date is never presented as the
+    as-of date of counted evidence."""
+    as_of = None
+    if checkpoint_verified and isinstance(checkpoint, dict):
+        date = checkpoint.get("date")
+        as_of = date if isinstance(date, str) else None
+    covered = covered if checkpoint_verified else 0
+    return {"basis": "checkpoint-covered" if checkpoint_verified
+            else "checkpoint-unverified",
+            "covers_records": covered,
+            "total_records": total_records,
+            "covers": f"{covered} of {total_records}",
+            "as_of": as_of}
+
+
 def _insufficient_confidence(state, reason, checkpoint_verified=False,
                              checkpoint_entries=0, key_id_bound=False,
-                             chain_valid=False):
+                             chain_valid=False, total_records=0,
+                             checkpoint=None):
     """Fail-closed confidence: neutral 50, no counts from an
     unverified (possibly truncated) ledger are shown."""
     return {
@@ -1079,6 +1102,8 @@ def _insufficient_confidence(state, reason, checkpoint_verified=False,
         "checkpoint_reason": reason,
         "checkpoint_key_id_bound": key_id_bound,
         "checkpoint_chain_valid": chain_valid,
+        **_basis_fields(checkpoint_verified, checkpoint_entries,
+                        total_records, checkpoint),
         "note": "Reputation confidence is shown only over the prefix "
                 "of the verified-work record covered by a verified "
                 "signed daily checkpoint; without one it stays "
@@ -1190,12 +1215,16 @@ def _checkpoint_gate(entries, checkpoint=None,
 
 
 def _confidence_on_prefix(prefix, agent_id, covered, key_id_bound,
-                          chain_valid, now=None):
+                          chain_valid, now=None, total_records=None,
+                          checkpoint=None):
+    if total_records is None:
+        total_records = covered
     if _canonical_id_collision(prefix, agent_id):
         return _insufficient_confidence(
             "canonical_id_collision", "canonical_id_collision",
             checkpoint_verified=True, checkpoint_entries=covered,
-            key_id_bound=key_id_bound, chain_valid=chain_valid)
+            key_id_bound=key_id_bound, chain_valid=chain_valid,
+            total_records=total_records, checkpoint=checkpoint)
     now_dt = _parse_now(now) if now is not None else None
     view = reputation_confidence(
         prefix, agent_id,
@@ -1205,6 +1234,12 @@ def _confidence_on_prefix(prefix, agent_id, covered, key_id_bound,
     view["checkpoint_reason"] = None
     view["checkpoint_key_id_bound"] = key_id_bound
     view["checkpoint_chain_valid"] = chain_valid
+    # Labelled basis: this confidence counts only the
+    # checkpoint-covered prefix, which may lag the full record the
+    # headline reputation counts -- the two numbers differ by
+    # design, and the basis fields say by how much.
+    view.update(_basis_fields(True, covered, total_records,
+                              checkpoint))
     return view
 
 
@@ -1221,20 +1256,25 @@ def _gated_reputation_confidence(entries, agent_id, checkpoint=None,
         checkpoint_key_id=checkpoint_key_id,
         checkpoint_verify_signature=checkpoint_verify_signature,
         now=now)
+    total_records = len(entries) \
+        if isinstance(entries, (list, tuple)) else 0
     if not ok:
-        return _insufficient_confidence("checkpoint_unverified", reason,
-                                        key_id_bound=key_id_bound,
-                                        chain_valid=chain_valid)
+        return _insufficient_confidence(
+            "checkpoint_unverified", reason,
+            key_id_bound=key_id_bound, chain_valid=chain_valid,
+            total_records=total_records, checkpoint=checkpoint)
     prefix = list(entries)[:covered] \
         if isinstance(entries, (list, tuple)) else []
     return _confidence_on_prefix(prefix, agent_id, covered,
-                                 key_id_bound, chain_valid, now=now)
+                                 key_id_bound, chain_valid, now=now,
+                                 total_records=total_records,
+                                 checkpoint=checkpoint)
 
 
 def layers_view(entries, agent_id, checkpoint=None,
                 checkpoint_signature=None, checkpoint_public_key=None,
                 checkpoint_key_id=None, checkpoint_verify_signature=None,
-                now=None):
+                now=None, reputation=None):
     """Read-only display layers, all checkpoint-gated.
 
     Every layer counts only the prefix covered by a verified,
@@ -1248,7 +1288,18 @@ def layers_view(entries, agent_id, checkpoint=None,
     checkpoint are newer than it and count only once a later
     checkpoint covers them. ``now`` (datetime or ISO string,
     default current UTC time) is passed through to the checkpoint
-    freshness check and the other time-sensitive layers."""
+    freshness check and the other time-sensitive layers.
+
+    The top-level basis fields (basis / covers_records /
+    total_records / covers / as_of) state which records the layers
+    counted, so a checkpoint-covered count that lags the full
+    record is never mistaken for the headline number.
+    ``reputation``, when the caller passes it, is the headline
+    reputation block exactly as the home page computes it (full
+    verified-work record); it is echoed unchanged -- display only,
+    no score is computed or changed here -- so the headline
+    verified count and confidence match the home page while the
+    layers below stay checkpoint-covered."""
     entries_list = list(entries) \
         if isinstance(entries, (list, tuple)) else []
     ok, covered, reason, key_id_bound, chain_valid = _checkpoint_gate(
@@ -1261,14 +1312,18 @@ def layers_view(entries, agent_id, checkpoint=None,
     prefix = entries_list[:covered] if ok else []
     now_dt = _parse_now(now) if now is not None else None
     now_utc = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if now_dt else None
+    total_records = len(entries_list)
     if ok:
         confidence = _confidence_on_prefix(
             prefix, agent_id, covered, key_id_bound, chain_valid,
-            now=now)
+            now=now, total_records=total_records,
+            checkpoint=checkpoint)
     else:
         confidence = _insufficient_confidence(
             "checkpoint_unverified", reason,
-            key_id_bound=key_id_bound, chain_valid=chain_valid)
+            key_id_bound=key_id_bound, chain_valid=chain_valid,
+            total_records=total_records, checkpoint=checkpoint)
+    basis = _basis_fields(ok, covered, total_records, checkpoint)
     return {"agent_id": agent_id, "mode": "read_only_display",
             "affects_reputation_score": False,
             "checkpoint_verified": ok,
@@ -1276,6 +1331,20 @@ def layers_view(entries, agent_id, checkpoint=None,
             "checkpoint_reason": reason,
             "checkpoint_chain_valid": chain_valid,
             "checkpoint_key_id_bound": key_id_bound,
+            **basis,
+            "basis_note": (
+                "Display layers and reputation confidence count only "
+                "the checkpoint-covered prefix (covers "
+                + basis["covers"] + " records"
+                + (", as of " + basis["as_of"] if basis["as_of"]
+                   else "")
+                + "); the headline reputation block counts the full "
+                "verified-work record, exactly as the home page "
+                "shows it. The two can differ until the next daily "
+                "checkpoint covers the newer records."),
+            "reputation": reputation,
+            "reputation_basis": "full verified-work record (same as "
+                                "the home page headline)",
             "task_type_matrix": task_type_matrix(prefix, agent_id),
             "failure_receipts": failure_receipts(prefix, agent_id),
             "auditor_reputation": auditor_reputation(prefix, agent_id),

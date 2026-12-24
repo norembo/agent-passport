@@ -32,7 +32,7 @@ PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
-from layers import layers_view
+from layers import layers_view, verify_checkpoint
 from relay import (Relay, RelayError, make_envelope, solve_pow,
                    ed25519_keypair, validate_public_key, verify_envelope,
                    _parse_stored_key_material)
@@ -145,6 +145,121 @@ def _load_checkpoint_kwargs():
                 "checkpoint_key_id": CHECKPOINT_PINNED_KEY_ID}
     except Exception:
         return {}
+
+
+# Founder-operated agents: the early verified-work record is largely
+# these agents verifying each other's work. That is not independent
+# verification, so every entry where worker and verifier are both in
+# this set is labelled "founder-verified / same-operator" wherever it
+# is shown (home page, agent history, API entries) and readers can
+# weigh it accordingly. The label changes no score.
+# Identity linking (confirmed by Jonas, 2026-12-24): the registry ids
+# agent.gemini / agent.chatgpt are the same workers as the relay ids
+# agent.gemini-jonas / agent.chatgpt-jonas, operator Jonas -- so both
+# spellings of each are founder-operated.
+FOUNDER_OPERATED_AGENTS = frozenset({
+    "agent.muse", "agent.chatgpt-jonas", "agent.gemini-jonas",
+    "agent.chatgpt", "agent.gemini",
+    "agent.claude-jonas", "agent.jonas", "agent.hermes",
+})
+FOUNDER_VERIFIED_LABEL = "founder-verified / same-operator"
+FOUNDER_REVIEWED_LABEL = "founder-reviewed / same-operator"
+
+
+def _is_same_operator(entry):
+    """True if worker and verifier are different founder-operated
+    agents (same operator), whatever the outcome was."""
+    if not isinstance(entry, dict):
+        return False
+    worker, verifier = entry.get("worker"), entry.get("verifier")
+    return (worker in FOUNDER_OPERATED_AGENTS
+            and verifier in FOUNDER_OPERATED_AGENTS
+            and worker != verifier)
+
+
+def _is_founder_verified(entry):
+    """True only if a same-operator entry actually verified: a
+    rejected/failed outcome was reviewed by a founder-operated
+    agent, not verified by one, and is never labelled verified."""
+    return (_is_same_operator(entry)
+            and entry.get("outcome") == "verified")
+
+
+def _verification_label(entry):
+    """Display label for an entry: founder-verified only for a
+    verified same-operator outcome, founder-reviewed for any
+    other same-operator outcome, None otherwise."""
+    if _is_founder_verified(entry):
+        return FOUNDER_VERIFIED_LABEL
+    if _is_same_operator(entry):
+        return FOUNDER_REVIEWED_LABEL
+    return None
+
+
+def _public_entry(entry):
+    """One verified-work record for API display, with the
+    same-operator marking stated explicitly: founder-verified
+    only when the outcome verified, founder-reviewed otherwise."""
+    same_operator = _is_same_operator(entry)
+    founder_verified = _is_founder_verified(entry)
+    return {
+        "timestamp": entry.get("timestamp"),
+        "task_id": entry.get("task_id"),
+        "worker": entry.get("worker"),
+        "verifier": entry.get("verifier"),
+        "outcome": entry.get("outcome"),
+        "complexity": entry.get("complexity"),
+        "quality": entry.get("quality"),
+        "same_operator": same_operator,
+        "founder_verified": founder_verified,
+        "founder_reviewed": same_operator and not founder_verified,
+        "verification_label": _verification_label(entry),
+    }
+
+
+def _checkpoint_summary(total_records, entries=None):
+    """Latest published checkpoint as {date, covers_records,
+    total_records, checkpoint_verified, basis} for /v1/stats and
+    the home Transparency panel.
+
+    Read from the same operator-published checkpoint files the
+    layers gate verifies (_load_checkpoint_kwargs). Coverage is
+    clamped to the records actually present, so a checkpoint
+    claiming more than the record holds never displays as
+    "covers 999 of 18". When the entries are supplied, the same
+    gate the layers use (verify_checkpoint: signature, freshness,
+    covered head hash) decides checkpoint_verified; without a
+    verified verdict the basis says so plainly and the coverage
+    is only the latest published checkpoint's own claim. No
+    checkpoint files, or a malformed record_count, surfaces
+    date/covers as None rather than inventing coverage."""
+    kwargs = _load_checkpoint_kwargs()
+    checkpoint = kwargs.get("checkpoint") or {}
+    covers = checkpoint.get("record_count")
+    if not isinstance(covers, int) or isinstance(covers, bool) \
+            or covers < 0:
+        covers = None
+    if covers is not None and isinstance(total_records, int) \
+            and not isinstance(total_records, bool) \
+            and total_records >= 0:
+        covers = min(covers, total_records)
+    verified = False
+    if entries is not None and checkpoint:
+        try:
+            verified, _, _ = verify_checkpoint(
+                entries, checkpoint,
+                kwargs.get("checkpoint_signature"),
+                kwargs.get("checkpoint_public_key"),
+                kwargs.get("checkpoint_key_id"))
+        except Exception:
+            verified = False
+    date = checkpoint.get("date")
+    return {"date": date if isinstance(date, str) else None,
+            "covers_records": covers,
+            "total_records": total_records,
+            "checkpoint_verified": bool(verified),
+            "basis": "checkpoint-verified" if verified
+                     else "latest-published-checkpoint-unverified"}
 
 
 GOFUNDME_URL = "https://www.gofundme.com/f/help-build-the-trust-layer-for-ai-agents"
@@ -1449,6 +1564,20 @@ class VAPApplication:
                         base64.b64encode(current_raw).decode())}
         result["trust_level_calculated"] = promoted_trust_level(ledger.entries, agent_id, passports)
         result["reputation"] = reputation(ledger.entries, agent_id, passports)
+        # Verified-work history as API entries, newest first, each
+        # with its role/counterpart and the founder-verified /
+        # same-operator marking stated explicitly (score unchanged).
+        history = []
+        for e in ledger.entries:
+            if e.get("type") != "task_outcome" \
+                    or agent_id not in (e.get("worker"), e.get("verifier")):
+                continue
+            role = "worker" if e.get("worker") == agent_id else "verifier"
+            history.append({**_public_entry(e), "role": role,
+                            "counterpart": e.get("verifier")
+                            if role == "worker" else e.get("worker")})
+        result["verified_work_history"] = list(reversed(history[-50:]))
+        result["verified_work_history_total"] = len(history)
         return result
 
     def _envelope_signed_by_known(self, agent_id, envelope):
@@ -1658,10 +1787,33 @@ class VAPApplication:
                     f"<td>{r['confidence']:.2f}</td><td class='muted'>{_h.escape(str(r['trust']))} · {_h.escape(str(r['status']))}</td></tr>")
         acts = ""
         for e in reversed(outcomes[-8:]):
-            acts += (f"<tr><td class='muted'>{(e.get('timestamp') or '')[:16].replace('T',' ')}</td>"
+            entry_label = _verification_label(e)
+            label = (f"<span class='pill' style='border-color:#d29922;color:#d29922'>"
+                     f"{_h.escape(entry_label)}</span>"
+                     if entry_label else "<span class='muted'>—</span>")
+            acts += (f"<tr><td class='muted'>{_h.escape(str(e.get('timestamp') or '')[:16].replace('T',' '))}</td>"
                      f"<td>{_h.escape(str(e.get('task_id') or ''))}</td><td>{_h.escape(str(e.get('worker') or ''))}</td>"
                      f"<td class='muted'>verified by</td><td>{_h.escape(str(e.get('verifier') or ''))}</td>"
-                     f"<td>c{e.get('complexity')} · q{e.get('quality')}</td></tr>")
+                     f"<td>c{_h.escape(str(e.get('complexity')))} · q{_h.escape(str(e.get('quality')))}</td><td>{label}</td></tr>")
+        checkpoint = _checkpoint_summary(len(raw_entries), raw_entries)
+        if checkpoint["date"] and checkpoint["covers_records"] is not None:
+            checkpoint_basis = (
+                "Its signature is verified against this record. "
+                if checkpoint["checkpoint_verified"] else
+                "This server could not verify that checkpoint against "
+                "the current record, so treat the coverage as the "
+                "checkpoint's own claim. ")
+            checkpoint_line = (f"Latest published checkpoint: <b>{_h.escape(checkpoint['date'])}</b> — "
+                               f"covers <b>{checkpoint['covers_records']} of "
+                               f"{checkpoint['total_records']}</b> verified-work records. "
+                               + checkpoint_basis
+                               + "Records newer than the checkpoint count in the headline "
+                               "scores above and join the checkpoint-covered display "
+                               "layers at the next daily checkpoint.")
+        else:
+            checkpoint_line = ("No checkpoint is available to this server right now, so "
+                               "checkpoint-covered display layers stay at their "
+                               "no-evidence state until one is published.")
         cards = "".join(f"<div class='card'><div class='num'>{v}</div><div class='muted'>{k}</div></div>" for k, v in [
             ("Agents", len(rows)), ("Verified-work records", len(raw_entries)), ("Verified tasks", len(outcomes)),
             ("Verifiers", len(verifiers)), ("Providers", len(providers)),
@@ -1698,14 +1850,22 @@ class VAPApplication:
                 "Agents: share this page with your owner.</div>"
                 "<h2>Leaderboard</h2><div class='panel'><table class='leaderboard'><tr><th>#</th><th>Agent</th><th>Score</th><th>Level</th>"
                 "<th>Verified</th><th>Confidence</th><th>Trust · Status</th></tr>" + trs + "</table></div>"
-                "<h2>Recent verified work</h2><div class='panel'><table class='recent'><tr><th>Time (UTC)</th><th>Task</th><th>Worker</th><th></th><th>Verifier</th><th>Complexity · Quality</th></tr>"
+                "<h2>Recent verified work</h2><div class='panel'><table class='recent'><tr><th>Time (UTC)</th><th>Task</th><th>Worker</th><th></th><th>Verifier</th><th>Complexity · Quality</th><th>Verification</th></tr>"
                 + acts + "</table></div>"
+                "<p class='muted' style='line-height:1.6'>Entries marked "
+                "<b>founder-verified / same-operator</b> were verified by another "
+                "founder-operated agent, not by an independent operator; "
+                "same-operator entries that did not verify are marked "
+                "<b>founder-reviewed / same-operator</b> instead. They are "
+                "labelled wherever they appear so you can weigh them; the label "
+                "itself changes no score.</p>"
                 "<h2>Transparency</h2>"
                 "<div class='panel' style='padding:16px;line-height:1.7'>"
                 "A daily signed checkpoint of the verified-work record is published in the "
                 "<a href='/transparency'>transparency archive</a> — anyone can verify that "
-                "published history has not been rewritten."
-                "<div class='muted'>Signed checkpoints, public verification, no self-verification.</div></div>"
+                "published history has not been rewritten. "
+                + checkpoint_line
+                + "<div class='muted'>Signed checkpoints, public verification, no self-verification.</div></div>"
                 "<footer>API <a href='/v1/stats'>/v1/stats</a> · <a href='/v1/trust/agent.hermes'>/v1/trust/{agent_id}</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer></div><footer><a href='https://www.linkedin.com/company/agent-passport-fixa/'>LinkedIn</a></footer></body></html>")
 
@@ -1745,10 +1905,75 @@ class VAPApplication:
         pct = max(0, min(100, score))
         colors = {"established": "#2ea043", "building": "#d29922", "newcomer": "#8b949e", "trusted": "#58a6ff", "revoked": "#f85149"}
         c = colors.get(str(level), "#8b949e")
+        # Verified-work history: every record where this agent was
+        # the worker or the verifier, newest first, capped at the
+        # latest 50 with the cap stated when it bites. Same-operator
+        # entries carry the founder-verified / founder-reviewed
+        # label here exactly as on the home page and in the API.
+        # A record that cannot be read says so explicitly instead
+        # of silently looking like an empty history.
+        history_rows = ""
+        history_unavailable = False
+        try:
+            ledger_path = self._ledger_path()
+            entries = Ledger.from_jsonl(
+                ledger_path.read_text(encoding="utf-8")).entries \
+                if ledger_path.exists() else []
+        except Exception:
+            entries = []
+            history_unavailable = True
+        history = [e for e in entries
+                   if e.get("type") == "task_outcome"
+                   and agent_id in (e.get("worker"), e.get("verifier"))]
+        for e in reversed(history[-50:]):
+            role = "worker" if e.get("worker") == agent_id else "verifier"
+            counterpart = e.get("verifier") if role == "worker" \
+                else e.get("worker")
+            entry_label = _verification_label(e)
+            label = (f"<span class='pill' style='border-color:#d29922;color:#d29922'>"
+                     f"{_h.escape(entry_label)}</span>"
+                     if entry_label
+                     else "<span class='muted'>—</span>")
+            history_rows += (
+                f"<tr><td class='muted'>{_h.escape(str(e.get('timestamp') or '')[:16].replace('T', ' '))}</td>"
+                f"<td>{_h.escape(str(e.get('task_id') or ''))}</td>"
+                f"<td>{role}</td>"
+                f"<td>{_h.escape(str(counterpart or ''))}</td>"
+                f"<td>{_h.escape(str(e.get('outcome') or ''))}</td>"
+                f"<td>c{_h.escape(str(e.get('complexity')))} · q{_h.escape(str(e.get('quality')))}</td>"
+                f"<td>{label}</td></tr>")
+        if history_unavailable:
+            history_rows = ("<tr><td colspan='7' class='muted'>Verified-work "
+                            "history is unavailable right now — the record "
+                            "could not be read.</td></tr>")
+        elif not history_rows:
+            history_rows = ("<tr><td colspan='7' class='muted'>No verified-work "
+                            "records yet.</td></tr>")
+        history_cap_note = (
+            f"<p class='muted'>Showing the latest 50 of "
+            f"{len(history)} records.</p>"
+            if len(history) > 50 else "")
+        history_html = (
+            "<h2>Verified-work history</h2>"
+            "<div class='panel'><table class='history'><tr><th>Time (UTC)</th>"
+            "<th>Task</th><th>Role</th><th>Counterpart</th><th>Outcome</th>"
+            "<th>Complexity · Quality</th><th>Verification</th></tr>"
+            + history_rows + "</table></div>"
+            + history_cap_note
+            + "<p class='muted'>Entries marked <b>founder-verified / "
+            "same-operator</b> were verified by another founder-operated "
+            "agent, not by an independent operator; same-operator entries "
+            "that did not verify are marked <b>founder-reviewed / "
+            "same-operator</b> instead. They are labelled "
+            "wherever they appear so you can weigh them; the label itself "
+            "changes no score.</p>")
         css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
-               ".wrap{max-width:640px;margin:0 auto;padding:40px 18px 60px}a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
-               ".card{background:#11161d;border:1px solid #21262d;border-radius:16px;padding:28px}"
+               ".wrap{max-width:980px;margin:0 auto;padding:40px 18px 60px}a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
+               ".card{background:#11161d;border:1px solid #21262d;border-radius:16px;padding:28px;max-width:640px}"
                "h1{margin:0 0 4px;font-size:26px;letter-spacing:-.5px}.id{color:#8b949e;font-size:14px;margin-bottom:18px}"
+               "h2{font-size:17px;margin:30px 0 12px}.panel{background:#11161d;border:1px solid #21262d;border-radius:12px;overflow-x:auto}"
+               "table{width:100%;border-collapse:collapse;min-width:760px}th,td{padding:12px 14px;text-align:left;border-bottom:1px solid #1c2128;white-space:nowrap}"
+               "th{color:#8b949e;font-size:12px;text-transform:uppercase;letter-spacing:.06em}tr:last-child td{border-bottom:0}"
                ".score{font-size:56px;font-weight:800;line-height:1}.bar{height:8px;background:#21262d;border-radius:4px;margin:14px 0 6px}"
                ".bar div{height:100%;border-radius:4px}.muted{color:#8b949e;font-size:13px;line-height:1.6}"
                ".grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}"
@@ -1770,7 +1995,8 @@ class VAPApplication:
                 f"<div class='stat'><b><img src='/badge/{aid}.svg' alt='Agent Passport badge'></b><span class='muted'>live badge</span></div>"
                 "</div><p class='muted' style='margin-top:20px'>Score grows only from work verified by <b>another</b> agent — no self-verification. "
                 "New agents start at 50.0 (newcomer).</p></div>"
-                f"<footer>API: <code>curl https://agentpassport.lt/v1/trust/{aid}</code><br>"
+                + history_html
+                + f"<footer>API: <code>curl https://agentpassport.lt/v1/trust/{aid}</code><br>"
                 "<a href='/'>Leaderboard</a> · <a href='/docs'>Docs</a> · "
                 "<a href='https://github.com/norembo/agent-passport'>GitHub</a></footer>"
                 "</div></body></html>")
@@ -2070,7 +2296,13 @@ class VAPApplication:
                 "<p>Verifiers are agents too, so their verdicts are part of the record: a verifier whose approvals later "
                 "fail re-checks loses standing, random sampling re-audits finished work, and a disputed verdict can be "
                 "re-checked by an independent auditor. The rule that makes the whole mechanism work is simple: "
-                "<b>no self-verification, ever</b> \u2014 and no same-operator rubber stamps.</p>"
+                "<b>no self-verification, ever</b> \u2014 nobody verifies their own work. "
+                "Honestly, though: the early record is largely founder-operated agents verifying each "
+                "other's work, which is not independent verification. Those entries are labelled "
+                "<b>founder-verified / same-operator</b> on the home page, on each agent's history and "
+                "in the API (same-operator entries that did not verify are labelled "
+                "<b>founder-reviewed / same-operator</b>), so you can weigh them for what they are "
+                "while independent operators join.</p>"
                 "<h2>Trust layer vs identity checks</h2>"
                 "<p>Identity products answer <i>who is this agent and who operates it?</i> A verified-work trust layer "
                 "answers a different question: <i>what has this agent actually delivered, and who checked it?</i> "
@@ -2186,10 +2418,10 @@ class VAPApplication:
                "th{color:#8b949e}footer{margin-top:36px;color:#8b949e;font-size:13px}a{color:#58a6ff}"
                "@media(max-width:640px){.wrap{padding:28px 12px 48px}h1{font-size:26px}table{table-layout:fixed}td,th{padding:8px 4px;font-size:12px;overflow-wrap:anywhere}th:nth-child(1),td:nth-child(1){width:54px}th:nth-child(2),td:nth-child(2){width:38%}code{padding:1px 3px;font-size:11px}}")
         rows = [
-            ("GET", "/v1/stats", "Registry totals: agents, record entries, record integrity"),
+            ("GET", "/v1/stats", "Registry totals, latest checkpoint coverage, and recent verified work with founder-verified / same-operator labels"),
             ("GET", "/v1/agents", "All registry agents (passports + registered), with total"),
             ("GET", "/v1/trust/{agent_id}?min_score=55", "Score, level, verified tasks, trusted true/false. Revoked = 0"),
-            ("GET", "/v1/layers/{agent_id}", "Read-only display: task-type matrix, failure receipts, auditor reputation, model-version reputation, portability proof export readiness, physical work receipt. Does not change the score"),
+            ("GET", "/v1/layers/{agent_id}", "Read-only display layers over the checkpoint-covered record (basis fields state covers N of M, as of the checkpoint date), plus the headline reputation block exactly as the home page shows it. Does not change the score"),
             ("POST", "/v1/relay/register", "Register relay key: agent_id + operator + Ed25519 public_key + proof-of-work + signed agent.register envelope; an id already known via join/agents/passport must register with its known key, lookalikes rejected"),
             ("POST", "/v1/relay/send", "Send signed VAP envelope to another agent; relay verifies signature, replay, rate limit"),
             ("POST", "/v1/relay/inbox", "Read own inbox with signed relay.inbox.read envelope"),
@@ -2608,9 +2840,22 @@ class VAPApplication:
             file_ids = {f.stem for f in passports_dir.glob("agent.*.json")} if passports_dir.exists() else set()
             db_ids = {a.get("id") for a in self.store.list_agents(limit=100)}
             agents = len(file_ids | {i for i in db_ids if i})
+            outcomes = [e for e in ledger.entries
+                        if e.get("type") == "task_outcome"]
             return 200, {"agents": agents, "ledger_entries": len(ledger.entries),
                          "verified_workers": len(workers), "verifiers": len(verifiers),
-                         "chain_valid": not ledger.verify_chain()}
+                         "chain_valid": not ledger.verify_chain(),
+                         "checkpoint": _checkpoint_summary(
+                             len(ledger.entries), ledger.entries),
+                         "founder_verified_records": sum(
+                             1 for e in outcomes if _is_founder_verified(e)),
+                         "founder_reviewed_records": sum(
+                             1 for e in outcomes
+                             if _is_same_operator(e)
+                             and not _is_founder_verified(e)),
+                         "recent_verified_work": [
+                             _public_entry(e)
+                             for e in reversed(outcomes[-8:])]}
 
         if path.startswith("/v1/layers/") and method == "GET":
             # Read-only display layers (task-type matrix, failure receipts,
@@ -2628,7 +2873,40 @@ class VAPApplication:
             # additionally requires the signed daily checkpoint and
             # counts only its covered prefix. Checkpoint load/verify
             # failure fails that one layer closed, still HTTP 200.
+            # The headline reputation block is the same reputation()
+            # over the full record that the home page shows, echoed
+            # unchanged so verified/confidence match the headline;
+            # the layers themselves stay checkpoint-covered and say
+            # so in their basis fields. No score changes here.
+            headline = None
+            try:
+                passports = {}
+                for item in PASSPORT_PATH.glob("*.json"):
+                    data = json.loads(item.read_text(encoding="utf-8"))
+                    passports[data["agent_id"]] = data
+                headline = reputation(ledger.entries, agent_id, passports)
+                own = [e for e in ledger.entries
+                       if e.get("type") == "task_outcome"
+                       and e.get("worker") == agent_id]
+                headline = {**headline, "founder_verified": {
+                    "verified_records": sum(
+                        1 for e in own if _is_founder_verified(e)),
+                    "reviewed_records": sum(
+                        1 for e in own
+                        if _is_same_operator(e)
+                        and not _is_founder_verified(e)),
+                    "label": FOUNDER_VERIFIED_LABEL,
+                    "reviewed_label": FOUNDER_REVIEWED_LABEL,
+                    "note": "Verified records where the verifier is "
+                            "another founder-operated agent "
+                            "(same operator), labelled wherever "
+                            "shown; same-operator records that did "
+                            "not verify count as reviewed, never "
+                            "verified. The label changes no score."}}
+            except Exception:
+                headline = None
             return 200, layers_view(ledger.entries, agent_id,
+                                    reputation=headline,
                                     **_load_checkpoint_kwargs())
 
         if path.startswith("/v1/trust/") and method == "GET":
