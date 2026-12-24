@@ -10,12 +10,12 @@ from passport import Ledger, reputation
 def build(reciprocal):
     ledger = Ledger.genesis("2026-12-01T00:00:00Z")
     for i in range(3):
-        ledger.append_outcome(f"task-a-{i}", "agent.a", "agent.b", "check",
+        ledger.append_outcome(f"task-a-{i}", "agent.alpha", "agent.beta", "check",
                               "verified", complexity=3, quality=1.0,
                               timestamp=f"2026-12-0{i+2}T00:00:00Z")
     if reciprocal:
         for i in range(3):
-            ledger.append_outcome(f"task-b-{i}", "agent.b", "agent.a", "check",
+            ledger.append_outcome(f"task-b-{i}", "agent.beta", "agent.alpha", "check",
                                   "verified", complexity=3, quality=1.0,
                                   timestamp=f"2026-12-0{i+2}T12:00:00Z")
     return ledger
@@ -23,8 +23,8 @@ def build(reciprocal):
 
 class CollusionDampeningTest(unittest.TestCase):
     def test_reciprocal_verification_dampens_score(self):
-        solo = reputation(build(False).entries, "agent.a", {})
-        mutual = reputation(build(True).entries, "agent.a", {})
+        solo = reputation(build(False).entries, "agent.alpha", {})
+        mutual = reputation(build(True).entries, "agent.alpha", {})
         self.assertLess(mutual["score"], solo["score"])
         self.assertGreater(mutual["collusion_adjusted_events"], 0)
 

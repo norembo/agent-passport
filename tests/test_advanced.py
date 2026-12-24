@@ -12,11 +12,11 @@ class AdvancedTest(unittest.TestCase):
     def test_scoped_reputation_separates_capabilities(self):
         ledger = Ledger.genesis("2026-12-01T00:00:00Z")
         for i in range(3):
-            ledger.append_outcome(f"t-doc-{i}", "agent.a", "agent.b", "docs",
+            ledger.append_outcome(f"t-doc-{i}", "agent.alpha", "agent.beta", "docs",
                                   "verified", complexity=3, quality=1.0,
                                   evidence={"capability": "documentation"},
                                   timestamp="2026-12-02T00:00:00Z")
-        scoped = scoped_reputation(ledger.entries, "agent.a", {})
+        scoped = scoped_reputation(ledger.entries, "agent.alpha", {})
         self.assertIn("documentation", scoped)
         self.assertNotIn("security-audit", scoped)
         self.assertGreater(scoped["documentation"]["score"], 50)
@@ -29,19 +29,19 @@ class AdvancedTest(unittest.TestCase):
             serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
         pub_pem = priv.public_key().public_bytes(
             serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-        token = issue_delegation("agent.a", "agent.b", "summarize", "task-1",
+        token = issue_delegation("agent.alpha", "agent.beta", "summarize", "task-1",
                                  "2099-01-01T14:00:00Z", priv_pem)
         self.assertTrue(verify_delegation(token, pub_pem, "summarize", "task-1")["valid"])
         self.assertFalse(verify_delegation(token, pub_pem, "deploy", "task-1")["valid"])
 
     def test_verifier_slashing_and_disclosure(self):
         ledger = Ledger.genesis("2026-12-01T00:00:00Z")
-        entry = ledger.append_outcome("task-1", "agent.a", "agent.b", "check",
+        entry = ledger.append_outcome("task-1", "agent.alpha", "agent.beta", "check",
                                       "verified", complexity=4, quality=1.0,
                                       timestamp="2026-12-02T00:00:00Z")
         slash_verifier(ledger, entry, "agent.auditor", "serious bug found")
         self.assertEqual(ledger.verify_chain(), [])
-        disclosure = selective_disclosure(ledger.entries, "agent.a", {})
+        disclosure = selective_disclosure(ledger.entries, "agent.alpha", {})
         self.assertNotIn("task-1", str(disclosure))
 
 

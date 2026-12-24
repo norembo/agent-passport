@@ -24,12 +24,12 @@ class FederationTest(unittest.TestCase):
     def test_canary_alert_on_quality_drop(self):
         ledger = Ledger.genesis("2026-12-01T00:00:00Z")
         for i in range(6):
-            ledger.append_outcome(f"canary-{i}", "agent.a", "agent.b", "canary",
+            ledger.append_outcome(f"canary-{i}", "agent.alpha", "agent.beta", "canary",
                                   "verified", complexity=1,
                                   quality=1.0 if i < 3 else 0.2,
                                   evidence={"canary": True},
                                   timestamp="2026-12-02T00:00:00Z")
-        self.assertEqual(canary_check(ledger.entries, "agent.a")["status"], "alert")
+        self.assertEqual(canary_check(ledger.entries, "agent.alpha")["status"], "alert")
 
     def test_attestation_validation(self):
         self.assertEqual(validate_attestation({}), [])

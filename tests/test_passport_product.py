@@ -29,13 +29,13 @@ class PassportProductTests(unittest.TestCase):
 
     def test_key_rotation_retains_old_key_and_revocation(self):
         p = create_passport("agent.rotate", "Rotate", "Test", ["check"],
-                            public_key="PUBLIC-1", key_algorithm="ed25519")
-        rotate_passport_key(p, "key-2", "PUBLIC-2", created_at="2026-12-20T01:00:00Z")
+                            public_key="F8t5+ytBIPKx7GXkGY1uCLKOgT/rAeSkAIObheGAgM4=", key_algorithm="ed25519")
+        rotate_passport_key(p, "key-2", "6yzxO/euOl9hQWih+wknLTl3HsS4UjcngV5GbK+O4WM=", created_at="2026-12-20T01:00:00Z")
         self.assertEqual(len(p["key_history"]), 2)
         self.assertEqual(p["key_history"][0]["status"], "rotated")
         self.assertEqual(validate_passport(p), [])
         revoke_passport_key(p, "legacy")
-        self.assertEqual(p["public_key"]["key"], "PUBLIC-2")
+        self.assertIn("6yzxO/euOl9hQWih+wknLTl3HsS4UjcngV5GbK+O4WM=", p["public_key"]["key"])  # canonical PEM
         self.assertIsNone(next(k for k in p["key_history"] if k["key_id"] == "legacy").get("active"))
 
     def test_passport_api_includes_reputation(self):
