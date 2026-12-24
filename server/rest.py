@@ -2638,7 +2638,16 @@ class VAPApplication:
             except (ValueError, json.JSONDecodeError, OSError):
                 return 503, {"error": "reputation_unavailable"}
             if not passport:
-                return 404, {"error": "not_found", "agent_id": agent_id, "trusted": False}
+                try:
+                    stored = self.store.get_agent(agent_id)
+                except Exception:
+                    stored = None
+                if not stored:
+                    return 404, {"error": "not_found", "agent_id": agent_id, "trusted": False}
+                passport = {"status": stored.get("status", "active"),
+                            "trust_level": "unverified",
+                            "reputation": {"score": 50.0, "level": "newcomer",
+                                           "counts": {"verified": 0}}}
             rep = passport.get("reputation", {})
             min_score = float(query.get("min_score", ["0"])[0]) if isinstance(query.get("min_score"), list) else float(query.get("min_score", 0) or 0)
             score = rep.get("score", 50.0)
@@ -2857,6 +2866,11 @@ class VAPApplication:
         if path.startswith("/v1/agents/") and method == "GET" and not path.endswith("/tasks"):
             agent_id = path[len("/v1/agents/"):]
             agent = self.registry.agents.get(agent_id)
+            if not agent:
+                try:
+                    agent = self.store.get_agent(agent_id)
+                except Exception:
+                    agent = None
             if not agent or agent.get("status") == "suspended":
                 return 404, {"error": "not_found"}
             return 200, {"agent": self._public_agent(agent)}
