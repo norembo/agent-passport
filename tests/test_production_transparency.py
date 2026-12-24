@@ -28,8 +28,12 @@ sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "passport"))
 
 from layers import layers_view  # noqa: E402
-from rest import (FOUNDER_OPERATED_AGENTS, FOUNDER_VERIFIED_LABEL,  # noqa: E402
-                  VAPApplication, _is_founder_verified, _public_entry)
+import rest as rest_module  # noqa: E402
+from rest import (FOUNDER_OPERATED_AGENTS, FOUNDER_REVIEWED_LABEL,  # noqa: E402
+                  FOUNDER_VERIFIED_LABEL, VAPApplication,
+                  _checkpoint_summary, _is_founder_verified,
+                  _is_same_operator, _public_entry,
+                  _verification_label)
 
 # agent.gemini / agent.chatgpt are the same workers as the relay ids
 # agent.gemini-jonas / agent.chatgpt-jonas (operator Jonas, identity
@@ -81,8 +85,33 @@ class FounderMarkingTests(unittest.TestCase):
                                  ("agent.gemini-jonas", "agent.chatgpt"),
                                  ("agent.claude-jonas", "agent.hermes")]:
             self.assertTrue(_is_founder_verified(
-                {"worker": worker, "verifier": verifier}),
+                {"worker": worker, "verifier": verifier,
+                 "outcome": "verified"}),
                 (worker, verifier))
+
+    def test_rejected_same_operator_is_reviewed_not_verified(self):
+        # A rejected/failed outcome was reviewed by a
+        # founder-operated agent, never verified by one: the
+        # founder-verified label must not appear on it anywhere.
+        for outcome in ("verification_rejected", "failed", None):
+            entry = {"worker": "agent.hermes",
+                     "verifier": "agent.muse", "outcome": outcome}
+            self.assertTrue(_is_same_operator(entry), outcome)
+            self.assertFalse(_is_founder_verified(entry), outcome)
+            self.assertEqual(_verification_label(entry),
+                             FOUNDER_REVIEWED_LABEL, outcome)
+            public = _public_entry(entry)
+            self.assertTrue(public["same_operator"], outcome)
+            self.assertFalse(public["founder_verified"], outcome)
+            self.assertTrue(public["founder_reviewed"], outcome)
+            self.assertEqual(public["verification_label"],
+                             "founder-reviewed / same-operator",
+                             outcome)
+        verified = {"worker": "agent.hermes",
+                    "verifier": "agent.muse", "outcome": "verified"}
+        self.assertEqual(_verification_label(verified),
+                         FOUNDER_VERIFIED_LABEL)
+        self.assertFalse(_public_entry(verified)["founder_reviewed"])
 
     def test_external_or_self_is_not_marked(self):
         for worker, verifier in [("agent.hermes", "agent.outsider"),
@@ -92,7 +121,12 @@ class FounderMarkingTests(unittest.TestCase):
                                  (None, "agent.muse"),
                                  ("agent.muse", None)]:
             self.assertFalse(_is_founder_verified(
-                {"worker": worker, "verifier": verifier}),
+                {"worker": worker, "verifier": verifier,
+                 "outcome": "verified"}),
+                (worker, verifier))
+            self.assertIsNone(_verification_label(
+                {"worker": worker, "verifier": verifier,
+                 "outcome": "verification_rejected"}),
                 (worker, verifier))
         self.assertFalse(_is_founder_verified(None))
         self.assertFalse(_is_founder_verified("agent.muse"))
@@ -130,22 +164,42 @@ class RestTransparencyTests(unittest.TestCase):
         self.assertEqual(body["checkpoint"]["covers_records"], 10)
         self.assertEqual(body["checkpoint"]["total_records"],
                          body["ledger_entries"])
-        # Founder-verified count matches an independent recount.
+        # The temp checkpoint's signature does not verify, and the
+        # summary says so instead of presenting its claim as fact.
+        self.assertFalse(body["checkpoint"]["checkpoint_verified"])
+        self.assertEqual(
+            body["checkpoint"]["basis"],
+            "latest-published-checkpoint-unverified")
+        # Founder-verified count matches an independent recount of
+        # verified outcomes only; reviewed counts the rest.
         rows = [json.loads(line) for line in
                 (ROOT / "registry" / "ledger.jsonl")
                 .read_text(encoding="utf-8").splitlines() if line.strip()]
-        expected = sum(
-            1 for e in rows if e.get("type") == "task_outcome"
-            and e.get("worker") in EXPECTED_FOUNDER_SET
-            and e.get("verifier") in EXPECTED_FOUNDER_SET
-            and e.get("worker") != e.get("verifier"))
+
+        def same_operator(e):
+            return (e.get("type") == "task_outcome"
+                    and e.get("worker") in EXPECTED_FOUNDER_SET
+                    and e.get("verifier") in EXPECTED_FOUNDER_SET
+                    and e.get("worker") != e.get("verifier"))
+
+        expected = sum(1 for e in rows if same_operator(e)
+                       and e.get("outcome") == "verified")
         self.assertGreater(expected, 0)
         self.assertEqual(body["founder_verified_records"], expected)
+        self.assertEqual(
+            body["founder_reviewed_records"],
+            sum(1 for e in rows if same_operator(e)
+                and e.get("outcome") != "verified"))
         self.assertTrue(body["recent_verified_work"])
         for entry in body["recent_verified_work"]:
             if entry["same_operator"]:
-                self.assertEqual(entry["verification_label"],
-                                 FOUNDER_VERIFIED_LABEL)
+                self.assertEqual(
+                    entry["verification_label"],
+                    FOUNDER_VERIFIED_LABEL
+                    if entry["outcome"] == "verified"
+                    else FOUNDER_REVIEWED_LABEL)
+                self.assertEqual(entry["founder_verified"],
+                                 entry["outcome"] == "verified")
                 self.assertIn(entry["worker"], EXPECTED_FOUNDER_SET)
                 self.assertIn(entry["verifier"], EXPECTED_FOUNDER_SET)
             else:
@@ -156,6 +210,7 @@ class RestTransparencyTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIsNone(body["checkpoint"]["date"])
         self.assertIsNone(body["checkpoint"]["covers_records"])
+        self.assertFalse(body["checkpoint"]["checkpoint_verified"])
         self.assertEqual(body["checkpoint"]["total_records"],
                          body["ledger_entries"])
 
@@ -166,7 +221,8 @@ class RestTransparencyTests(unittest.TestCase):
         html = body["html"]
         self.assertIn(FOUNDER_VERIFIED_LABEL, html)
         self.assertIn("not by an independent operator", html)
-        self.assertIn("Latest checkpoint:", html)
+        self.assertIn("Latest published checkpoint:", html)
+        self.assertIn("could not verify that checkpoint", html)
         self.assertIn(date, html)
         _, stats = self.dispatch("/v1/stats", env)
         self.assertIn(f"covers <b>10 of {stats['ledger_entries']}</b>",
@@ -205,9 +261,15 @@ class RestTransparencyTests(unittest.TestCase):
             self.assertIn(entry["role"], ("worker", "verifier"))
             self.assertTrue(entry["counterpart"])
             if entry["same_operator"]:
-                self.assertEqual(entry["verification_label"],
-                                 FOUNDER_VERIFIED_LABEL)
+                self.assertEqual(
+                    entry["verification_label"],
+                    FOUNDER_VERIFIED_LABEL
+                    if entry["outcome"] == "verified"
+                    else FOUNDER_REVIEWED_LABEL)
         self.assertTrue(any(e["same_operator"] for e in history))
+        self.assertEqual(body["passport"]
+                         ["verified_work_history_total"],
+                         len(history))
 
     def test_trust_layer_claim_matches_reality(self):
         code, body = self.dispatch("/trust-layer")
@@ -217,6 +279,143 @@ class RestTransparencyTests(unittest.TestCase):
         self.assertIn("no self-verification, ever", html)
         self.assertIn(FOUNDER_VERIFIED_LABEL, html)
         self.assertIn("not independent verification", html)
+
+    def test_checkpoint_coverage_clamped_to_total(self):
+        # A checkpoint claiming more records than exist must never
+        # display as "covers 999 of N", on stats or the home page.
+        env, _date = checkpoint_env(record_count=999)
+        code, body = self.dispatch("/v1/stats", env)
+        self.assertEqual(code, 200)
+        total = body["ledger_entries"]
+        self.assertEqual(body["checkpoint"]["covers_records"], total)
+        self.assertEqual(body["checkpoint"]["total_records"], total)
+        self.assertFalse(body["checkpoint"]["checkpoint_verified"])
+        code, body = self.dispatch("/", env)
+        self.assertEqual(code, 200)
+        self.assertNotIn("999 of", body["html"])
+        self.assertIn(f"covers <b>{total} of {total}</b>",
+                      body["html"])
+        # Unit level: clamp also holds without entries to verify.
+        with mock.patch.dict(os.environ, env):
+            summary = _checkpoint_summary(18)
+        self.assertEqual(summary["covers_records"], 18)
+        self.assertFalse(summary["checkpoint_verified"])
+
+    def test_checkpoint_verified_basis_when_gate_passes(self):
+        env, _date = checkpoint_env(record_count=10)
+        with mock.patch.object(rest_module, "verify_checkpoint",
+                               return_value=(True, 10, None)):
+            code, body = self.dispatch("/v1/stats", env)
+            self.assertEqual(code, 200)
+            self.assertTrue(body["checkpoint"]["checkpoint_verified"])
+            self.assertEqual(body["checkpoint"]["basis"],
+                             "checkpoint-verified")
+            code, body = self.dispatch("/", env)
+            self.assertEqual(code, 200)
+            self.assertIn("signature is verified against this record",
+                          body["html"])
+            self.assertNotIn("could not verify that checkpoint",
+                             body["html"])
+
+    def ledger_env(self, rows):
+        tmp = tempfile.mkdtemp(prefix="ap-ledger-")
+        path = Path(tmp, "ledger.jsonl")
+        path.write_text("\n".join(
+            json.dumps(e) for e in chained(rows)) + "\n",
+            encoding="utf-8")
+        return {**NO_CHECKPOINT_ENV,
+                "VELORA_LEDGER_PATH": str(path)}
+
+    def test_rejected_entry_labelled_reviewed_everywhere(self):
+        env = self.ledger_env([
+            {"type": "task_outcome", "worker": "agent.hermes",
+             "verifier": "agent.muse", "outcome": "verified",
+             "task_id": "t-ok", "timestamp": "2026-12-23T10:00:00Z",
+             "complexity": 3, "quality": 0.9},
+            {"type": "task_outcome", "worker": "agent.hermes",
+             "verifier": "agent.muse",
+             "outcome": "verification_rejected",
+             "task_id": "t-rejected",
+             "timestamp": "2026-12-23T11:00:00Z",
+             "complexity": 3, "quality": 0.2},
+        ])
+        code, body = self.dispatch("/agent/agent.hermes", env)
+        self.assertEqual(code, 200)
+        self.assertIn(FOUNDER_VERIFIED_LABEL, body["html"])
+        self.assertIn(FOUNDER_REVIEWED_LABEL, body["html"])
+        code, body = self.dispatch("/v1/passports/agent.hermes", env)
+        self.assertEqual(code, 200)
+        by_task = {e["task_id"]: e for e in
+                   body["passport"]["verified_work_history"]}
+        self.assertEqual(by_task["t-ok"]["verification_label"],
+                         FOUNDER_VERIFIED_LABEL)
+        self.assertTrue(by_task["t-ok"]["founder_verified"])
+        rejected = by_task["t-rejected"]
+        self.assertEqual(rejected["verification_label"],
+                         FOUNDER_REVIEWED_LABEL)
+        self.assertFalse(rejected["founder_verified"])
+        self.assertTrue(rejected["founder_reviewed"])
+        self.assertTrue(rejected["same_operator"])
+
+    def test_history_table_escapes_timestamp_complexity_quality(self):
+        env = self.ledger_env([
+            {"type": "task_outcome", "worker": "agent.outsider",
+             "verifier": "agent.hermes",
+             "outcome": "verification_rejected",
+             "task_id": "<script>alert(1)</script>",
+             "timestamp": "<script>alert(2)</script>padding",
+             "complexity": "<img src=x onerror=alert(3)>",
+             "quality": "<svg onload=alert(4)>"},
+        ])
+        code, body = self.dispatch("/agent/agent.hermes", env)
+        self.assertEqual(code, 200)
+        html = body["html"]
+        for payload in ("<script>alert(1)</script>",
+                        "<script>alert(2)",
+                        "<img src=x onerror=alert(3)>",
+                        "<svg onload=alert(4)>"):
+            self.assertNotIn(payload, html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("&lt;img src=x onerror=alert(3)&gt;", html)
+        self.assertIn("&lt;svg onload=alert(4)&gt;", html)
+
+    def test_history_cap_note_when_over_50(self):
+        rows = [{"type": "task_outcome", "worker": "agent.hermes",
+                 "verifier": "agent.muse", "outcome": "verified",
+                 "task_id": f"t-{i}",
+                 "timestamp": "2026-12-23T10:00:00Z",
+                 "complexity": 3, "quality": 0.9}
+                for i in range(60)]
+        env = self.ledger_env(rows)
+        code, body = self.dispatch("/agent/agent.hermes", env)
+        self.assertEqual(code, 200)
+        self.assertIn("Showing the latest 50 of 60 records.",
+                      body["html"])
+        code, body = self.dispatch("/v1/passports/agent.hermes", env)
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            len(body["passport"]["verified_work_history"]), 50)
+        self.assertEqual(body["passport"]
+                         ["verified_work_history_total"], 60)
+
+    def test_history_unavailable_note_on_ledger_read_error(self):
+        # Ledger path is a directory: reading it fails, and the
+        # history must say unavailable, not silently look empty.
+        tmp = tempfile.mkdtemp(prefix="ap-ledger-dir-")
+        env = {**NO_CHECKPOINT_ENV, "VELORA_LEDGER_PATH": tmp}
+        passport = {"name": "Hermes", "provider": "test",
+                    "status": "active", "trust_level": "unverified",
+                    "reputation": {"score": 50.0, "level": "newcomer",
+                                   "confidence": 0,
+                                   "counts": {"verified": 0,
+                                              "failed": 0}}}
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(self.app, "_passport_response",
+                                  return_value=passport):
+            html = self.app._agent_html("agent.hermes")
+        self.assertIn("Verified-work history is unavailable",
+                      html)
+        self.assertNotIn("No verified-work records yet.", html)
 
     def test_layers_headline_matches_home_reputation(self):
         _, passport = self.dispatch("/v1/passports/agent.hermes")

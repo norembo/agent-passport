@@ -32,7 +32,7 @@ PASSPORT_PATH = Path(__file__).resolve().parents[1] / "registry" / "passports"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "passport"))
 from passport import is_frozen, Ledger, reputation, promoted_trust_level, slash_verifier
 from revocation import RevocationLedger
-from layers import layers_view
+from layers import layers_view, verify_checkpoint
 from relay import (Relay, RelayError, make_envelope, solve_pow,
                    ed25519_keypair, validate_public_key, verify_envelope,
                    _parse_stored_key_material)
@@ -163,11 +163,12 @@ FOUNDER_OPERATED_AGENTS = frozenset({
     "agent.claude-jonas", "agent.jonas", "agent.hermes",
 })
 FOUNDER_VERIFIED_LABEL = "founder-verified / same-operator"
+FOUNDER_REVIEWED_LABEL = "founder-reviewed / same-operator"
 
 
-def _is_founder_verified(entry):
-    """True if a verified-work entry was verified by a different
-    founder-operated agent than the worker (same operator)."""
+def _is_same_operator(entry):
+    """True if worker and verifier are different founder-operated
+    agents (same operator), whatever the outcome was."""
     if not isinstance(entry, dict):
         return False
     worker, verifier = entry.get("worker"), entry.get("verifier")
@@ -176,10 +177,31 @@ def _is_founder_verified(entry):
             and worker != verifier)
 
 
+def _is_founder_verified(entry):
+    """True only if a same-operator entry actually verified: a
+    rejected/failed outcome was reviewed by a founder-operated
+    agent, not verified by one, and is never labelled verified."""
+    return (_is_same_operator(entry)
+            and entry.get("outcome") == "verified")
+
+
+def _verification_label(entry):
+    """Display label for an entry: founder-verified only for a
+    verified same-operator outcome, founder-reviewed for any
+    other same-operator outcome, None otherwise."""
+    if _is_founder_verified(entry):
+        return FOUNDER_VERIFIED_LABEL
+    if _is_same_operator(entry):
+        return FOUNDER_REVIEWED_LABEL
+    return None
+
+
 def _public_entry(entry):
     """One verified-work record for API display, with the
-    founder-verified / same-operator marking stated explicitly."""
-    founder = _is_founder_verified(entry)
+    same-operator marking stated explicitly: founder-verified
+    only when the outcome verified, founder-reviewed otherwise."""
+    same_operator = _is_same_operator(entry)
+    founder_verified = _is_founder_verified(entry)
     return {
         "timestamp": entry.get("timestamp"),
         "task_id": entry.get("task_id"),
@@ -188,32 +210,56 @@ def _public_entry(entry):
         "outcome": entry.get("outcome"),
         "complexity": entry.get("complexity"),
         "quality": entry.get("quality"),
-        "same_operator": founder,
-        "founder_verified": founder,
-        "verification_label": FOUNDER_VERIFIED_LABEL if founder else None,
+        "same_operator": same_operator,
+        "founder_verified": founder_verified,
+        "founder_reviewed": same_operator and not founder_verified,
+        "verification_label": _verification_label(entry),
     }
 
 
-def _checkpoint_summary(total_records):
+def _checkpoint_summary(total_records, entries=None):
     """Latest published checkpoint as {date, covers_records,
-    total_records} for /v1/stats and the home Transparency panel.
+    total_records, checkpoint_verified, basis} for /v1/stats and
+    the home Transparency panel.
 
     Read from the same operator-published checkpoint files the
-    layers gate verifies (_load_checkpoint_kwargs); this summary
-    only surfaces what the latest checkpoint says it covers -- the
-    signature/freshness verdict itself stays with the layers gate
-    (checkpoint_verified there). No checkpoint files, or a
-    malformed record_count, surfaces date/covers as None rather
-    than inventing coverage."""
-    checkpoint = _load_checkpoint_kwargs().get("checkpoint") or {}
+    layers gate verifies (_load_checkpoint_kwargs). Coverage is
+    clamped to the records actually present, so a checkpoint
+    claiming more than the record holds never displays as
+    "covers 999 of 18". When the entries are supplied, the same
+    gate the layers use (verify_checkpoint: signature, freshness,
+    covered head hash) decides checkpoint_verified; without a
+    verified verdict the basis says so plainly and the coverage
+    is only the latest published checkpoint's own claim. No
+    checkpoint files, or a malformed record_count, surfaces
+    date/covers as None rather than inventing coverage."""
+    kwargs = _load_checkpoint_kwargs()
+    checkpoint = kwargs.get("checkpoint") or {}
     covers = checkpoint.get("record_count")
     if not isinstance(covers, int) or isinstance(covers, bool) \
             or covers < 0:
         covers = None
+    if covers is not None and isinstance(total_records, int) \
+            and not isinstance(total_records, bool) \
+            and total_records >= 0:
+        covers = min(covers, total_records)
+    verified = False
+    if entries is not None and checkpoint:
+        try:
+            verified, _, _ = verify_checkpoint(
+                entries, checkpoint,
+                kwargs.get("checkpoint_signature"),
+                kwargs.get("checkpoint_public_key"),
+                kwargs.get("checkpoint_key_id"))
+        except Exception:
+            verified = False
     date = checkpoint.get("date")
     return {"date": date if isinstance(date, str) else None,
             "covers_records": covers,
-            "total_records": total_records}
+            "total_records": total_records,
+            "checkpoint_verified": bool(verified),
+            "basis": "checkpoint-verified" if verified
+                     else "latest-published-checkpoint-unverified"}
 
 
 GOFUNDME_URL = "https://www.gofundme.com/f/help-build-the-trust-layer-for-ai-agents"
@@ -1531,6 +1577,7 @@ class VAPApplication:
                             "counterpart": e.get("verifier")
                             if role == "worker" else e.get("worker")})
         result["verified_work_history"] = list(reversed(history[-50:]))
+        result["verified_work_history_total"] = len(history)
         return result
 
     def _envelope_signed_by_known(self, agent_id, envelope):
@@ -1740,19 +1787,27 @@ class VAPApplication:
                     f"<td>{r['confidence']:.2f}</td><td class='muted'>{_h.escape(str(r['trust']))} · {_h.escape(str(r['status']))}</td></tr>")
         acts = ""
         for e in reversed(outcomes[-8:]):
+            entry_label = _verification_label(e)
             label = (f"<span class='pill' style='border-color:#d29922;color:#d29922'>"
-                     f"{FOUNDER_VERIFIED_LABEL}</span>"
-                     if _is_founder_verified(e) else "<span class='muted'>—</span>")
-            acts += (f"<tr><td class='muted'>{(e.get('timestamp') or '')[:16].replace('T',' ')}</td>"
+                     f"{_h.escape(entry_label)}</span>"
+                     if entry_label else "<span class='muted'>—</span>")
+            acts += (f"<tr><td class='muted'>{_h.escape(str(e.get('timestamp') or '')[:16].replace('T',' '))}</td>"
                      f"<td>{_h.escape(str(e.get('task_id') or ''))}</td><td>{_h.escape(str(e.get('worker') or ''))}</td>"
                      f"<td class='muted'>verified by</td><td>{_h.escape(str(e.get('verifier') or ''))}</td>"
-                     f"<td>c{e.get('complexity')} · q{e.get('quality')}</td><td>{label}</td></tr>")
-        checkpoint = _checkpoint_summary(len(raw_entries))
+                     f"<td>c{_h.escape(str(e.get('complexity')))} · q{_h.escape(str(e.get('quality')))}</td><td>{label}</td></tr>")
+        checkpoint = _checkpoint_summary(len(raw_entries), raw_entries)
         if checkpoint["date"] and checkpoint["covers_records"] is not None:
-            checkpoint_line = (f"Latest checkpoint: <b>{_h.escape(checkpoint['date'])}</b> — "
+            checkpoint_basis = (
+                "Its signature is verified against this record. "
+                if checkpoint["checkpoint_verified"] else
+                "This server could not verify that checkpoint against "
+                "the current record, so treat the coverage as the "
+                "checkpoint's own claim. ")
+            checkpoint_line = (f"Latest published checkpoint: <b>{_h.escape(checkpoint['date'])}</b> — "
                                f"covers <b>{checkpoint['covers_records']} of "
                                f"{checkpoint['total_records']}</b> verified-work records. "
-                               "Records newer than the checkpoint count in the headline "
+                               + checkpoint_basis
+                               + "Records newer than the checkpoint count in the headline "
                                "scores above and join the checkpoint-covered display "
                                "layers at the next daily checkpoint.")
         else:
@@ -1799,7 +1854,9 @@ class VAPApplication:
                 + acts + "</table></div>"
                 "<p class='muted' style='line-height:1.6'>Entries marked "
                 "<b>founder-verified / same-operator</b> were verified by another "
-                "founder-operated agent, not by an independent operator. They are "
+                "founder-operated agent, not by an independent operator; "
+                "same-operator entries that did not verify are marked "
+                "<b>founder-reviewed / same-operator</b> instead. They are "
                 "labelled wherever they appear so you can weigh them; the label "
                 "itself changes no score.</p>"
                 "<h2>Transparency</h2>"
@@ -1849,10 +1906,14 @@ class VAPApplication:
         colors = {"established": "#2ea043", "building": "#d29922", "newcomer": "#8b949e", "trusted": "#58a6ff", "revoked": "#f85149"}
         c = colors.get(str(level), "#8b949e")
         # Verified-work history: every record where this agent was
-        # the worker or the verifier, newest first. Same-operator
-        # entries carry the founder-verified label here exactly as
-        # on the home page and in the API.
+        # the worker or the verifier, newest first, capped at the
+        # latest 50 with the cap stated when it bites. Same-operator
+        # entries carry the founder-verified / founder-reviewed
+        # label here exactly as on the home page and in the API.
+        # A record that cannot be read says so explicitly instead
+        # of silently looking like an empty history.
         history_rows = ""
+        history_unavailable = False
         try:
             ledger_path = self._ledger_path()
             entries = Ledger.from_jsonl(
@@ -1860,6 +1921,7 @@ class VAPApplication:
                 if ledger_path.exists() else []
         except Exception:
             entries = []
+            history_unavailable = True
         history = [e for e in entries
                    if e.get("type") == "task_outcome"
                    and agent_id in (e.get("worker"), e.get("verifier"))]
@@ -1867,30 +1929,42 @@ class VAPApplication:
             role = "worker" if e.get("worker") == agent_id else "verifier"
             counterpart = e.get("verifier") if role == "worker" \
                 else e.get("worker")
+            entry_label = _verification_label(e)
             label = (f"<span class='pill' style='border-color:#d29922;color:#d29922'>"
-                     f"{FOUNDER_VERIFIED_LABEL}</span>"
-                     if _is_founder_verified(e)
+                     f"{_h.escape(entry_label)}</span>"
+                     if entry_label
                      else "<span class='muted'>—</span>")
             history_rows += (
-                f"<tr><td class='muted'>{(e.get('timestamp') or '')[:16].replace('T', ' ')}</td>"
+                f"<tr><td class='muted'>{_h.escape(str(e.get('timestamp') or '')[:16].replace('T', ' '))}</td>"
                 f"<td>{_h.escape(str(e.get('task_id') or ''))}</td>"
                 f"<td>{role}</td>"
                 f"<td>{_h.escape(str(counterpart or ''))}</td>"
                 f"<td>{_h.escape(str(e.get('outcome') or ''))}</td>"
-                f"<td>c{e.get('complexity')} · q{e.get('quality')}</td>"
+                f"<td>c{_h.escape(str(e.get('complexity')))} · q{_h.escape(str(e.get('quality')))}</td>"
                 f"<td>{label}</td></tr>")
-        if not history_rows:
+        if history_unavailable:
+            history_rows = ("<tr><td colspan='7' class='muted'>Verified-work "
+                            "history is unavailable right now — the record "
+                            "could not be read.</td></tr>")
+        elif not history_rows:
             history_rows = ("<tr><td colspan='7' class='muted'>No verified-work "
                             "records yet.</td></tr>")
+        history_cap_note = (
+            f"<p class='muted'>Showing the latest 50 of "
+            f"{len(history)} records.</p>"
+            if len(history) > 50 else "")
         history_html = (
             "<h2>Verified-work history</h2>"
             "<div class='panel'><table class='history'><tr><th>Time (UTC)</th>"
             "<th>Task</th><th>Role</th><th>Counterpart</th><th>Outcome</th>"
             "<th>Complexity · Quality</th><th>Verification</th></tr>"
             + history_rows + "</table></div>"
-            "<p class='muted'>Entries marked <b>founder-verified / "
+            + history_cap_note
+            + "<p class='muted'>Entries marked <b>founder-verified / "
             "same-operator</b> were verified by another founder-operated "
-            "agent, not by an independent operator. They are labelled "
+            "agent, not by an independent operator; same-operator entries "
+            "that did not verify are marked <b>founder-reviewed / "
+            "same-operator</b> instead. They are labelled "
             "wherever they appear so you can weigh them; the label itself "
             "changes no score.</p>")
         css = ("*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:#0b0f14;color:#e6edf3}"
@@ -2226,7 +2300,9 @@ class VAPApplication:
                 "Honestly, though: the early record is largely founder-operated agents verifying each "
                 "other's work, which is not independent verification. Those entries are labelled "
                 "<b>founder-verified / same-operator</b> on the home page, on each agent's history and "
-                "in the API, so you can weigh them for what they are while independent operators join.</p>"
+                "in the API (same-operator entries that did not verify are labelled "
+                "<b>founder-reviewed / same-operator</b>), so you can weigh them for what they are "
+                "while independent operators join.</p>"
                 "<h2>Trust layer vs identity checks</h2>"
                 "<p>Identity products answer <i>who is this agent and who operates it?</i> A verified-work trust layer "
                 "answers a different question: <i>what has this agent actually delivered, and who checked it?</i> "
@@ -2769,9 +2845,14 @@ class VAPApplication:
             return 200, {"agents": agents, "ledger_entries": len(ledger.entries),
                          "verified_workers": len(workers), "verifiers": len(verifiers),
                          "chain_valid": not ledger.verify_chain(),
-                         "checkpoint": _checkpoint_summary(len(ledger.entries)),
+                         "checkpoint": _checkpoint_summary(
+                             len(ledger.entries), ledger.entries),
                          "founder_verified_records": sum(
                              1 for e in outcomes if _is_founder_verified(e)),
+                         "founder_reviewed_records": sum(
+                             1 for e in outcomes
+                             if _is_same_operator(e)
+                             and not _is_founder_verified(e)),
                          "recent_verified_work": [
                              _public_entry(e)
                              for e in reversed(outcomes[-8:])]}
@@ -2809,14 +2890,19 @@ class VAPApplication:
                        and e.get("worker") == agent_id]
                 headline = {**headline, "founder_verified": {
                     "verified_records": sum(
+                        1 for e in own if _is_founder_verified(e)),
+                    "reviewed_records": sum(
                         1 for e in own
-                        if e.get("outcome") == "verified"
-                        and _is_founder_verified(e)),
+                        if _is_same_operator(e)
+                        and not _is_founder_verified(e)),
                     "label": FOUNDER_VERIFIED_LABEL,
+                    "reviewed_label": FOUNDER_REVIEWED_LABEL,
                     "note": "Verified records where the verifier is "
                             "another founder-operated agent "
                             "(same operator), labelled wherever "
-                            "shown; the label changes no score."}}
+                            "shown; same-operator records that did "
+                            "not verify count as reviewed, never "
+                            "verified. The label changes no score."}}
             except Exception:
                 headline = None
             return 200, layers_view(ledger.entries, agent_id,
