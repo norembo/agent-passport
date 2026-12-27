@@ -221,6 +221,13 @@ class RestTransparencyTests(unittest.TestCase):
         html = body["html"]
         self.assertIn(FOUNDER_VERIFIED_LABEL, html)
         self.assertIn("not by an independent operator", html)
+        recent = html.split("<h2>Recent verified work</h2>", 1)[1].split(
+            "<h2>Transparency</h2>", 1)[0]
+        self.assertIn("Task details stay private", recent)
+        self.assertIn("<th>Record hash</th>", recent)
+        self.assertNotIn("<th>Task</th>", recent)
+        self.assertNotIn("operator-transfer-2026-12-25", recent)
+        self.assertIn(".recent,.recent tbody,.recent tr,.recent td{display:block", html)
         self.assertIn("Latest published checkpoint:", html)
         self.assertIn("could not verify that checkpoint", html)
         self.assertIn(date, html)
