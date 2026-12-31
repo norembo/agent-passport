@@ -1,11 +1,11 @@
 {
   "type": "ledger.checkpoint",
-  "entries": 35,
-  "root_hash": "e0c3024fabbc938af52ed945681354030951922ba4d023eb94f9fde4547a934b",
-  "timestamp": "2026-12-30T03:37:29Z",
+  "entries": 37,
+  "root_hash": "afbf0edad4d632f71f292b28162247539def6ef3ac60897b0d3e44bdc85defe1",
+  "timestamp": "2026-12-31T03:36:49Z",
   "signer": "agent.muse",
   "signature": {
     "algorithm": "ed25519",
-    "value": "lQCL5GhH7XoPjOU/HtXITvR1hM72ayEPqQA7EG6w8apWlHg+fCIj6J/YD6R+RnTOwXkc/F7D/NfLi9Vc3vTyBQ=="
+    "value": "5ckDOs2dE5qIkyZeBombuE3c5mHGkaa/oPaWK59Vpb/GLDVNOoBQo0I8I5HUkfBr4VdAQLfwjI4BcWTxf4PNAg=="
   }
 }
